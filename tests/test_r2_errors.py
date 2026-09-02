@@ -85,18 +85,15 @@ class TestSingleLineMessages:
             "para\u2029separator",  # paragraph separator
         ],
     )
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-1 (see docs/test-reports/feature-ds-i1-llm-layer.md): LLMError "
-        "stores the message verbatim, so an adapter constructing one from multi-line "
-        "provider text yields a multi-line exception, contrary to R2's "
-        "'all single-line-message exceptions'",
-    )
     def test_r2_multiline_input_is_flattened(self, cls: type[LLMError], hostile: str) -> None:
+        """BUG-1 (fixed): the taxonomy itself enforces R2's single-line
+        contract, so no adapter can construct a multi-line LLMError."""
         message = cls(hostile).message
         assert "\n" not in message
         assert "\r" not in message
         assert len(message.splitlines()) <= 1
+        # str(exc) is flattened too — it is what reaches a StageError detail.
+        assert len(str(cls(hostile)).splitlines()) <= 1
 
     def test_r2_multiline_message_is_contained_downstream(self) -> None:
         """Mitigation check: whatever R2's raw-message gap, StructuredCaller's

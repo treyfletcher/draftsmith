@@ -20,6 +20,17 @@ from pydantic import BaseModel, ConfigDict, Field
 DEFAULT_MAX_TOKENS = 4096
 
 
+def single_line(text: str) -> str:
+    """Collapse ``text`` to one line by replacing non-printable characters.
+
+    The single definition of the flattening table used by both R2's error
+    messages and :func:`~draftsmith.llm.structured._sanitize`'s ``StageError``
+    details, so provider text can never introduce a line break — ``\\n``,
+    ``\\r``, NEL, and the Unicode separators all count as non-printable.
+    """
+    return "".join(char if char.isprintable() else " " for char in text)
+
+
 class Message(BaseModel):
     """One conversation turn (R1)."""
 
@@ -95,16 +106,20 @@ class LLMClient(Protocol):
 class LLMError(Exception):
     """Base class for every error an :class:`LLMClient` may raise (R2).
 
-    Messages are single lines. ``retryable`` says whether repeating the
-    identical request could plausibly succeed; it is carried through to
-    ``StageError`` and, at the HTTP layer, to the client (R36).
+    Messages are single lines: the taxonomy enforces it here (BUG-1) rather
+    than trusting each adapter, because provider text — the most likely source
+    of a multi-line message (R42) — is exactly what adapters interpolate.
+    ``retryable`` says whether repeating the identical request could plausibly
+    succeed; it is carried through to ``StageError`` and, at the HTTP layer, to
+    the client (R36).
     """
 
     retryable: bool = False
 
     def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.message = message
+        flattened = single_line(message)
+        super().__init__(flattened)
+        self.message = flattened
 
 
 class LLMTransportError(LLMError):

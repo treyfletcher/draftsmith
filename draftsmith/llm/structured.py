@@ -34,6 +34,7 @@ from draftsmith.llm.client import (
     LLMResponse,
     Message,
     ToolSpec,
+    single_line,
 )
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -233,8 +234,12 @@ def _assistant_echo(response: LLMResponse) -> str:
 
 
 def _sanitize(detail: str) -> str:
-    """Collapse a detail to one printable, length-capped line (R36, R42)."""
-    flattened = "".join(char if char.isprintable() else " " for char in detail)
+    """Collapse a detail to one printable, length-capped line (R36, R42).
+
+    Shares :func:`~draftsmith.llm.client.single_line`'s flattening table with
+    the R2 error taxonomy, so there is exactly one definition of "single line".
+    """
+    flattened = single_line(detail)
     if len(flattened) > MAX_DETAIL_CHARS:
         flattened = flattened[: MAX_DETAIL_CHARS - 3] + "..."
     return flattened
