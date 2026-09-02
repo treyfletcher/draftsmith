@@ -24,7 +24,8 @@
       "https://aws.amazon.com/dynamodb/pricing/on-demand/",
       "https://aws.amazon.com/s3/pricing/",
       "https://aws.amazon.com/sqs/pricing/",
-      "https://aws.amazon.com/cloudwatch/pricing/"
+      "https://aws.amazon.com/cloudwatch/pricing/",
+      "https://aws.amazon.com/blogs/database/new-amazon-dynamodb-lowers-pricing-for-on-demand-throughput-and-global-tables/ (Nov 2024: on-demand request rates cut 50%; read/write_per_million updated accordingly, storage unchanged)"
     ],
     "version": "2026.09.0"
   },
@@ -55,9 +56,9 @@
         "standard": "0.11"
       },
       "aws_dynamodb": {
-        "read_per_million": "0.283",
+        "read_per_million": "0.1415",
         "storage_gb_month": "0.283",
-        "write_per_million": "1.4135"
+        "write_per_million": "0.70675"
       },
       "aws_ebs_volume": {
         "gp2": "0.11",
@@ -126,9 +127,9 @@
         "standard": "0.10"
       },
       "aws_dynamodb": {
-        "read_per_million": "0.25",
+        "read_per_million": "0.125",
         "storage_gb_month": "0.25",
-        "write_per_million": "1.25"
+        "write_per_million": "0.625"
       },
       "aws_ebs_volume": {
         "gp2": "0.10",
@@ -197,9 +198,9 @@
         "standard": "0.10"
       },
       "aws_dynamodb": {
-        "read_per_million": "0.25",
+        "read_per_million": "0.125",
         "storage_gb_month": "0.25",
-        "write_per_million": "1.25"
+        "write_per_million": "0.625"
       },
       "aws_ebs_volume": {
         "gp2": "0.10",

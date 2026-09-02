@@ -70,6 +70,12 @@ renderers (R25/R26 are next), no Terraform, no web.
 - **A-f7 (snapshot key order)**: R20's "verbatim" is honored at the table/key/
   value level; the file is re-emitted with sorted keys (a byte-level change) so
   regeneration is stable.
+- **Owner rate decision (increment-2 checkpoint)**: DynamoDB on-demand request
+  rates updated to the post-November-2024 list prices (50% cut) —
+  `read_per_million` 0.125 / `write_per_million` 0.625 in us-east-1 and
+  us-west-2, 0.1415 / 0.70675 in eu-west-1 (the 1.132× uplift preserved);
+  `storage_gb_month` unchanged; source added to `meta.sources`. The suite
+  computes expected cents from the snapshot, so no test changed (1088 passed).
 - **A-f8 (regional serverless rates)**: eu-west-1 DynamoDB and CloudWatch
   Logs rates are set ~13% above us-east-1 per the public pages; Lambda, S3
   Standard first tier, and SQS are the same across the three regions.
