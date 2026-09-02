@@ -189,8 +189,13 @@ class StructuredCaller:
 
 
 def repair_prompt(tool_name: str, problems: list[str]) -> str:
-    """The R4 repair user turn (pinned content; whitespace may vary)."""
-    problem_block = "\n".join(f"- {problem}" for problem in problems)
+    """The R4 repair user turn (pinned content; whitespace may vary).
+
+    Every interpolated part is flattened here as well as at its source, so the
+    template's shape — one ``- `` bullet per problem, one ``Problems:`` header
+    — holds for any caller, present or future (BUG-2).
+    """
+    problem_block = "\n".join(f"- {single_line(problem)}" for problem in problems)
     return (
         f"Your previous response did not produce a valid {tool_name} tool call.\n"
         f"Problems:\n"
@@ -212,12 +217,16 @@ def _problem_lines(exc: ValidationError) -> list[str]:
     """One ``<dotted.loc>: <msg>`` line per pydantic error (R4).
 
     Input values are excluded, so a hostile payload cannot ride into the repair
-    prompt or, via ``StageError``, into an HTTP response (R36).
+    prompt or, via ``StageError``, into an HTTP response (R36). Each line is
+    additionally flattened (BUG-2): a validator ``msg`` is free text, and a
+    newline in it would forge extra ``- `` bullets and a second ``Problems:``
+    header inside the very prompt asking the model to correct itself — prompt
+    injection into our own repair loop, and a break of R4's pinned shape.
     """
     lines: list[str] = []
     for error in exc.errors(include_input=False, include_url=False):
-        location = ".".join(str(part) for part in error["loc"]) or "<root>"
-        lines.append(f"{location}: {error['msg']}")
+        location = single_line(".".join(str(part) for part in error["loc"])) or "<root>"
+        lines.append(single_line(f"{location}: {error['msg']}"))
     return lines or ["payload failed schema validation"]
 
 
