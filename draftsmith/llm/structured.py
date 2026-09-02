@@ -231,14 +231,24 @@ def _problem_lines(exc: ValidationError) -> list[str]:
 
 
 def _assistant_echo(response: LLMResponse) -> str:
-    """The failing assistant turn replayed to the model before the repair ask (R4)."""
+    """The failing assistant turn replayed to the model before the repair ask (R4).
+
+    The tool-call rendering is defensive (BUG-3): ``input`` is raw provider data
+    (R1), so a deeply nested or otherwise unserializable payload must degrade to
+    a placeholder rather than raise out of :meth:`StructuredCaller.call` — R5
+    requires every failure on this path to fail closed as ``StageError``, and
+    the engine's rollback (R16) is written around that type.
+    """
     if response.text and response.text.strip():
         return response.text
     if response.tool_calls:
-        return json.dumps(
-            [{"name": call.name, "input": call.input} for call in response.tool_calls],
-            sort_keys=True,
-        )
+        try:
+            return json.dumps(
+                [{"name": call.name, "input": call.input} for call in response.tool_calls],
+                sort_keys=True,
+            )
+        except (RecursionError, TypeError, ValueError):
+            return "(unrenderable tool call)"
     return "(no content)"
 
 

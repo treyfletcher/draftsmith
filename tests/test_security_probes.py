@@ -6,9 +6,8 @@ single sanitized line (R5/R36), no payload content rides into a detail, the
 repair template's structure cannot be forged by model-supplied text (R4), and
 nothing escapes as an unhandled exception (R5 fail-closed).
 
-BUG-2 (problem-line forging) was fixed in review and its test now pins the
-flattening; BUG-3 (RecursionError escape) is xfailed with a reference to
-docs/test-reports/feature-ds-i1-llm-layer.md.
+BUG-2 (problem-line forging) and BUG-3 (RecursionError escape) were both fixed
+in review; their tests now pin the fixed behavior as regressions.
 """
 
 from __future__ import annotations
@@ -235,25 +234,33 @@ class TestDeeplyNestedPayloads:
         assert excinfo.value.retryable is True
         assert "\n" not in excinfo.value.detail
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-3 (see docs/test-reports/feature-ds-i1-llm-layer.md): a deeply "
-        "nested tool-call payload makes _assistant_echo's json.dumps raise "
-        "RecursionError, which escapes StructuredCaller.call instead of failing "
-        "closed as StageError (R5)",
-    )
-    @pytest.mark.parametrize("depth", [2000, 20_000])
+    @pytest.mark.parametrize("depth", [2000, 20_000, 100_000])
     def test_deep_nesting_fails_closed_not_with_recursionerror(self, depth: int) -> None:
+        """BUG-3 (fixed): the repair path's json.dumps of the raw tool-call
+        input degrades to a placeholder instead of raising out of call()."""
         entry = LLMResponse(tool_calls=[ToolCall(name="echo", input=nested_payload(depth))])
+        client = FixtureLLMClient([entry, entry])
+        with pytest.raises(StageError) as excinfo:
+            StructuredCaller("INTERVIEW").call(client, PARTS, Echo)
+        assert excinfo.value.retryable is True
+        assert len(excinfo.value.detail.splitlines()) == 1
+
+    def test_deep_nesting_still_makes_the_repair_attempt(self) -> None:
+        """The echo degrades, but the repair attempt itself must still happen —
+        the guard must not swallow the retry (R4)."""
+        entry = LLMResponse(tool_calls=[ToolCall(name="echo", input=nested_payload(2000))])
         client = FixtureLLMClient([entry, entry])
         with pytest.raises(StageError):
             StructuredCaller("INTERVIEW").call(client, PARTS, Echo)
+        assert len(client.calls) == 2
+        assert client.calls[1].messages[-2].role == "assistant"
 
     def test_deep_nesting_never_returns_a_partial_object(self) -> None:
-        """Whatever the exception type, no model instance may be produced."""
+        """No model instance may be produced — and the failure is a StageError,
+        never a bare RecursionError (R5)."""
         entry = LLMResponse(tool_calls=[ToolCall(name="echo", input=nested_payload(2000))])
         client = FixtureLLMClient([entry, entry])
-        with pytest.raises((StageError, RecursionError)):
+        with pytest.raises(StageError):
             StructuredCaller("INTERVIEW").call(client, PARTS, Echo)
 
     def test_recursion_limit_is_untouched_by_the_layer(self) -> None:
