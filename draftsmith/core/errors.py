@@ -10,11 +10,24 @@ draftsmith (R44), while ``core`` may import ``llm``. It is re-exported here so
 rest of the package, exactly as the spec describes; both paths yield the same
 class object, so ``isinstance`` and ``except`` behave identically.
 
-``DeliverableError`` (R28) lands with the deliverables increment.
+``DeliverableError`` (R28) is defined here, the home the Modularity notes give
+it: unlike ``StageError`` there is no cycle, because ``deliverables`` may
+import ``core`` while ``core`` never imports ``deliverables``.
 """
 
 from __future__ import annotations
 
 from draftsmith.llm.structured import StageError
 
-__all__ = ["StageError"]
+__all__ = ["DeliverableError", "StageError"]
+
+
+class DeliverableError(Exception):
+    """A deliverable could not be rendered safely, so nothing was emitted (R28).
+
+    Raised when the Terraform skeleton would otherwise emit an identifier that
+    does not match ``^[a-z][a-z0-9_]{0,62}$`` — unreachable by construction of
+    the R28 slug pipeline, enforced anyway so a future template change cannot
+    smuggle engine-derived text into HCL. The message is a single line and
+    never echoes the offending free text.
+    """
