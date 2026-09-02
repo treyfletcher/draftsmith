@@ -1,6 +1,6 @@
 # Spec: draftsmith v1 — AWS solutions-architect chatbot
 
-Status: DRAFT
+Status: APPROVED — increment 1 split: R1–R6 (LLM layer) handed to tester before R7–R16 (stages & engine)
 Branch strategy: one branch + PR per increment (feature/ds-i1 … feature/ds-i5), each targeting main
 
 ## Summary
