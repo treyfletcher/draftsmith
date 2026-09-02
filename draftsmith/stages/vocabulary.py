@@ -1,18 +1,20 @@
-"""Prompt vocabulary for the R8 enumerations: snapshot-derived, or the offline stand-in.
+"""Prompt vocabulary for the R8 enumerations: snapshot-derived, or the TEMPORARY stand-in.
 
 R8 requires the DESIGN prompt to enumerate the pricing snapshot's instance
 types, volume types, RDS ``engine:class`` pairs, load-balancer types, and
 supported regions, generated at prompt-build time. ``stages`` may not import
-``pricing`` (R44), so :func:`vocabulary_from_source` takes any object that
-structurally satisfies :class:`VocabularySource` — which
-``draftsmith.pricing.snapshot.SnapshotPricingSource`` does — and the layer that
-owns both (the web wiring per R32, or a test) passes it in. This is the
-increment-3 wiring of the seam left in increment 1.
+the pricing subpackage (R44), so :func:`vocabulary_from_source` takes any
+object that structurally satisfies :class:`VocabularySource` — which the
+vendored ``SnapshotPricingSource`` does — and the layer that owns both (the
+web wiring per R32, or a test) passes it in. This is the increment 3 wiring of
+the seam left in increment 1.
 
-:func:`placeholder_vocabulary` remains as the dependency-free offline stand-in
-(its values mirror the snapshot's base tables and are asserted equal to the
-snapshot-derived vocabulary in the increment-2 smoke run) so callers with no
-snapshot in hand still get byte-stable prompts.
+:func:`placeholder_vocabulary` remains as the temporary, dependency-free
+offline stand-in (its values mirror the snapshot's base tables and are asserted
+equal to the snapshot-derived vocabulary in the increment-2 smoke run) so
+callers with no snapshot in hand still get byte-stable prompts. It goes away
+once the web wiring (increment 4) builds the vocabulary from the snapshot for
+every production caller.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from draftsmith.core.models import DesignVocabulary
 class VocabularySource(Protocol):
     """What the vocabulary builder needs from a pricing snapshot (structural).
 
-    Satisfied by ``SnapshotPricingSource`` without ``stages`` importing it.
+    Satisfied by the vendored ``SnapshotPricingSource`` without ``stages``
+    importing the pricing subpackage.
     """
 
     @property
@@ -107,7 +110,7 @@ PLACEHOLDER_LB_TYPES = ["application", "network"]
 
 
 def placeholder_vocabulary() -> DesignVocabulary:
-    """The dependency-free stand-in vocabulary (mirrors the snapshot's base tables)."""
+    """The TEMPORARY dependency-free stand-in (mirrors the snapshot's base tables)."""
     return DesignVocabulary(
         regions=PLACEHOLDER_REGIONS,
         ec2_instance_types=PLACEHOLDER_EC2_INSTANCE_TYPES,
