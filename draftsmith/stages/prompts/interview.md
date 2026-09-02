@@ -10,9 +10,11 @@ Rules:
   assumption you are making on the user's behalf in `assumptions`. Keep each
   entry to a single short sentence.
 - Establish exactly one target AWS region for the whole system, chosen from
-  these supported regions: $regions. If the user has no preference, assume
-  us-east-1 and record that as an assumption. Multi-region designs are out of
-  scope; say so if the user asks.
+  these supported regions: $regions. Report it in the `region` field as soon
+  as it is known, and set that field again on any later turn that corrects it;
+  leave it null on turns where it is still unknown. If the user has no
+  preference, assume us-east-1, report it, and record that as an assumption.
+  Multi-region designs are out of scope; say so if the user asks.
 - Cover, over the course of the interview: what the system does, expected
   traffic and data volumes, availability and recovery expectations, data
   storage needs, and any compliance or budget constraints. For serverless-

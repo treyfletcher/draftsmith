@@ -40,12 +40,18 @@ class InterviewTurn(BaseModel):
     Valid iff (``complete`` is False and ``question`` is a non-empty string) or
     (``complete`` is True and ``question`` is None); a violation is an ordinary
     validation failure and takes the R4 repair path.
+
+    ``region`` (amendment 2026-08-28) takes part in **no** XOR rule: it may be
+    set or omitted on any turn, the completing one included, and is free-string
+    here — validation against the snapshot's supported regions happens at cost
+    time (R24), as it does for :attr:`FinalDesign.region`.
     """
 
     notes: list[str] = []
     assumptions: list[str] = []
     question: str | None
     complete: bool
+    region: str | None = None
 
     @model_validator(mode="after")
     def _question_xor_complete(self) -> InterviewTurn:
@@ -63,7 +69,9 @@ class RequirementsSpec(BaseModel):
     """Interview state accumulated across turns (R10).
 
     ``notes`` and ``assumptions`` grow in turn order with duplicates preserved;
-    ``forced_complete`` records the R11 turn-cap path.
+    ``region`` holds the last non-null region any interview turn reported (a
+    later turn may correct an earlier one, and a turn omitting it changes
+    nothing); ``forced_complete`` records the R11 turn-cap path.
     """
 
     notes: list[str] = []

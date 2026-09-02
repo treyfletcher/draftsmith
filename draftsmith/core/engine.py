@@ -175,6 +175,10 @@ class Engine:
         # Order preserved, duplicates kept (R10).
         working.requirements.notes.extend(result.notes)
         working.requirements.assumptions.extend(result.assumptions)
+        if result.region is not None:
+            # Last non-null wins, so a later turn corrects an earlier answer; a
+            # turn omitting the region never resets it (R10 amendment).
+            working.requirements.region = result.region
 
         if not result.complete and turn < MAX_INTERVIEW_TURNS:
             # XOR guarantees a non-empty question when complete is false (R9).
