@@ -14,6 +14,7 @@ import pytest
 from pydantic import BaseModel, Field, model_validator
 
 from draftsmith.llm.client import LLMResponse, ToolCall
+from draftsmith.llm.fixture import tool_response
 
 #: R45: the suite must pass with every provider credential unset.
 CREDENTIAL_ENV_VARS = (
@@ -39,9 +40,9 @@ def _no_credentials() -> Any:
 
 # --- Sample output models -----------------------------------------------------
 #
-# R9's InterviewTurn lands with the next increment; these stand in for it so the
-# R3-R5 mechanics (including a model-level XOR validator, A-d3) are exercisable
-# today with the same shapes.
+# `TurnLike` predates R9's real InterviewTurn (increment 1a) and is kept as the
+# LLM-layer's model-validator stand-in so those tests stay independent of the
+# domain models; R9 itself is tested against the real `InterviewTurn`.
 
 
 class Echo(BaseModel):
@@ -100,3 +101,130 @@ def last_user_message(client: Any, call_index: int = -1) -> str:
 def normalize_ws(text: str) -> str:
     """Collapse all whitespace runs to single spaces (A-d2 allows wrapping)."""
     return " ".join(text.split())
+
+
+# --- Engine / stage helpers (increment 1b, R7-R16) ----------------------------
+
+
+#: Sentinel meaning "omit this key entirely" (distinct from an explicit null).
+OMIT = object()
+
+
+def interview_payload(
+    question: str | None = "What are you building?",
+    complete: bool = False,
+    notes: list[str] | None = None,
+    assumptions: list[str] | None = None,
+    region: Any = OMIT,
+) -> dict[str, Any]:
+    """An InterviewTurn payload; `region` omitted entirely unless supplied."""
+    payload: dict[str, Any] = {
+        "notes": notes if notes is not None else [],
+        "assumptions": assumptions if assumptions is not None else [],
+        "question": question,
+        "complete": complete,
+    }
+    if region is not OMIT:
+        payload["region"] = region
+    return payload
+
+
+def interview_response(**kwargs: Any) -> LLMResponse:
+    """A scripted InterviewTurn tool call."""
+    from draftsmith.core.models import InterviewTurn
+
+    return tool_response(InterviewTurn, interview_payload(**kwargs))
+
+
+def candidate_payload(count: int = 2) -> dict[str, Any]:
+    return {
+        "options": [
+            {
+                "id": f"option_{index}",
+                "title": f"Option {index}",
+                "summary": f"Summary {index}",
+                "tradeoffs": [f"tradeoff {index}"],
+            }
+            for index in range(count)
+        ]
+    }
+
+
+def candidates_response(count: int = 2) -> LLMResponse:
+    from draftsmith.core.models import CandidateSet
+
+    return tool_response(CandidateSet, candidate_payload(count))
+
+
+def selection_response(candidate_id: str = "option_0", rationale: str = "Best fit.") -> LLMResponse:
+    from draftsmith.core.models import Selection
+
+    return tool_response(Selection, {"candidate_id": candidate_id, "rationale": rationale})
+
+
+def pillar_payload() -> dict[str, Any]:
+    return {"notes": "reviewed", "risks": []}
+
+
+def design_payload(
+    components: list[dict[str, Any]] | None = None,
+    region: str = "us-east-1",
+) -> dict[str, Any]:
+    return {
+        "title": "Three-tier web app",
+        "overview": "An overview.",
+        "region": region,
+        "components": components
+        if components is not None
+        else [
+            {
+                "kind": "ec2_instance",
+                "name": "web",
+                "summary": "web tier",
+                "instance_type": "t3.micro",
+                "count": 2,
+            }
+        ],
+        "well_architected": {
+            pillar: pillar_payload()
+            for pillar in (
+                "operational_excellence",
+                "security",
+                "reliability",
+                "performance_efficiency",
+                "cost_optimization",
+            )
+        },
+    }
+
+
+def design_response(**kwargs: Any) -> LLMResponse:
+    from draftsmith.core.models import FinalDesign
+
+    return tool_response(FinalDesign, design_payload(**kwargs))
+
+
+def build_engine(script: list[Any], vocabulary: Any | None = None) -> tuple[Any, Any]:
+    """An Engine over a FixtureLLMClient script; returns (engine, client)."""
+    from draftsmith.core.engine import Engine
+    from draftsmith.llm.fixture import FixtureLLMClient
+    from draftsmith.stages.provider import DefaultStageProvider
+
+    client = FixtureLLMClient(list(script))
+    provider = (
+        DefaultStageProvider(vocabulary=vocabulary)
+        if vocabulary is not None
+        else DefaultStageProvider()
+    )
+    return Engine(client, provider), client
+
+
+def reach_selection(extra_script: list[Any] | None = None) -> tuple[Any, Any, Any]:
+    """Drive a session to SELECTION in two LLM calls; returns (engine, client, session)."""
+    script = [
+        interview_response(question=None, complete=True, notes=["needs HA"]),
+        candidates_response(),
+        *(extra_script or []),
+    ]
+    engine, client = build_engine(script)
+    return engine, client, engine.start_session("session-1")
