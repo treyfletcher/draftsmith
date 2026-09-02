@@ -298,6 +298,30 @@ class TestStructuralCheckersReportFailures:
         failures = check_stage_sequence(run)
         assert any("stage sequence" in f for f in failures)
 
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            ["selection", "candidate_set", "final_design", "candidate_set"],  # wrong order
+            ["candidate_set", "selection", "candidate_set", "final_design"],  # non-adjacent
+            ["candidate_set", "candidate_set", "candidate_set", "final_design"],  # missing stage
+        ],
+    )
+    def test_repair_scenario_sequence_checker_rejects_wrong_order(self, tail: list[str]) -> None:
+        """S17: with expects_repair the checker must still require the pinned
+        order with exactly one *adjacent* repeat — a set comparison would let a
+        stage-ordering regression through."""
+        run = run_scenario("repair_retry", default_source())
+        interview = [c for c in run.client.calls if c.tool_choice == "interview_turn"]
+        others = [c for c in run.client.calls if c.tool_choice != "interview_turn"]
+        by_tool = {c.tool_choice: c for c in others}
+        run.client.calls = interview + [by_tool[name] for name in tail]
+        failures = check_stage_sequence(run)
+        assert any("adjacent repair" in f for f in failures), failures
+
+    def test_repair_scenario_sequence_checker_accepts_the_real_run(self) -> None:
+        run = run_scenario("repair_retry", default_source())
+        assert check_stage_sequence(run) == []
+
     def test_forced_complete_check_fails_on_a_natural_completion(self) -> None:
         run = self.run()
         failures = check_forced_complete(run)

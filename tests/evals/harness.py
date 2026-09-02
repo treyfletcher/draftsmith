@@ -234,9 +234,12 @@ def check_stage_sequence(run: EvalRun) -> list[str]:
     tail = [t for t in tools if t != "interview_turn"]
     expected_tail = ["candidate_set", "selection", "final_design"]
     if run.scenario.expects_repair:
-        # exactly one stage repeats once
-        if len(tail) != 4 or sorted(set(tail)) != sorted(expected_tail):
-            failures.append(f"tool tail with one repair expected, got {tail}")
+        # The pinned order with exactly one stage repeated immediately (the R4
+        # repair is a second call to the same stage): dropping one adjacent
+        # duplicate must yield the expected tail. A set comparison here would
+        # accept any order and any repeat (S17).
+        if not _is_one_adjacent_repeat_of(tail, expected_tail):
+            failures.append(f"tool tail with one adjacent repair expected, got {tail}")
     elif tail != expected_tail:
         failures.append(f"tool tail {tail}")
     if interview_calls < 1 or interview_calls > 8:
@@ -244,6 +247,13 @@ def check_stage_sequence(run: EvalRun) -> list[str]:
     if run.session.stage is not StageId.COMPLETE:
         failures.append(f"final stage {run.session.stage.value}")
     return failures
+
+
+def _is_one_adjacent_repeat_of(tail: list[str], expected: list[str]) -> bool:
+    return len(tail) == len(expected) + 1 and any(
+        tail[i] == tail[i + 1] and tail[:i] + tail[i + 1 :] == expected
+        for i in range(len(tail) - 1)
+    )
 
 
 def check_candidate_count(run: EvalRun) -> list[str]:
