@@ -115,3 +115,142 @@ boundaries (`llm` → `llm` only, `core` → `llm`).
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
 https://claude.ai/code/session_01B5czSz3uY2q2uiiJiCC3iT
+
+---
+
+# Increment 1b — stages & engine (R7–R16)
+
+Built on branch `ds-stages` (worktree) off `feature/ds-i1`, to merge into it.
+
+## Summary
+
+The rest of increment 1: the domain models for every stage output, the four
+prompt-building stages with their templates as package data, and the engine
+that drives the state machine with commit-on-success semantics. Pricing,
+deliverables, web, and the real adapters remain untouched. The prompt
+vocabulary the DESIGN stage enumerates is wired to a temporary constant module
+behind a typed seam, because the pricing snapshot lands in increment 3.
+
+## Requirements coverage
+
+| Req | Where | Notes |
+| --- | --- | --- |
+| R7 | `core/models.py::StageId`; `core/engine.py::LEGAL_TRANSITIONS`, `Engine._transition`, `IllegalTransitionError` | Closed enum; exactly the four legal transitions; anything else raises `IllegalTransitionError(RuntimeError)` — a programming error, explicitly **not** a `StageError`, so it can never be mapped to a retryable 502. |
+| R8 | `stages/prompts/*.md` (package data), `stages/base.py::load_template`/`render_prompt`, `stages/design.py`, `stages/interview.py` | `string.Template` substitution only — no timestamps, randomness, or dict-order dependence. The DESIGN prompt enumerates the closed kind list plus instance types, EBS volume types, RDS `engine:class` pairs, LB types and regions, all sorted by `DesignVocabulary`; the INTERVIEW prompt instructs the model to establish exactly one region from that list. Verified byte-identical across two runs, and the four `.md` files ship in the built wheel. |
+| R9 | `core/models.py::InterviewTurn` | Fields exactly as pinned; the XOR validator rejects both violation directions (including a whitespace-only question), so they take the R4 repair path. |
+| R10 | `core/models.py::RequirementsSpec`; `core/engine.py::_advance_interview`; `stages/interview.py::request_parts` | Notes and assumptions extend in turn order with duplicates preserved; the full transcript (user + assistant) is replayed on every interview call. |
+| R11 | `core/engine.py::MAX_INTERVIEW_TURNS`, `FORCED_COMPLETE_ASSUMPTION`, `_advance_interview` | Cap of 8 turns counting the opening turn (A8). On the 8th incomplete turn the question is discarded, notes/assumptions kept, `forced_complete` set, the exact assumption string appended, and the session moves to CANDIDATES — with no confirmation call to the model. |
+| R12 | `core/models.py::CandidateOption`, `CandidateSet` | 2–3 options (`min_length`/`max_length`), the pinned id regex, ≥1 tradeoff each, and a validator rejecting duplicate ids. |
+| R13 | `core/engine.py::select_candidate`, `UnknownCandidateError`; `stages/selection.py::selection_model_for` | The id is checked against the stored set **before** any LLM call (verified: zero calls on the unknown-id path). The echo check is bound into a per-call `Selection` subclass, so a mismatch is a validation failure that repairs like any other. |
+| R14 | `core/models.py::ComponentKind` + the ten component models + `ArchitectureComponent` | Discriminated union on `kind`; each kind carries exactly the pinned sizing fields with their bounds/literals/defaults; `extra="forbid"` makes stray sizing fields fail; `name` is non-empty ≤100 chars of free text kept verbatim (sanitization is a render-time concern, R26/R28). |
+| R15 | `core/models.py::PillarReview`, `WellArchitectedReview`, `FinalDesign` | All five pillars required, declared in the R25 render order; ≥1 component; `region` free-form at model time (R24 handles it at cost time). |
+| R16 | `core/engine.py` — every entry point | Each entry point deep-copies the session, mutates only the copy, and returns it; the caller swaps on success. Verified structurally: a mid-chain CANDIDATES failure leaves the passed session's `model_dump_json()` byte-identical (interview completion rolled back too), and the identical request replays successfully afterwards. |
+
+## The increment-3 snapshot seam (please read before increment 3)
+
+R8's DESIGN enumerations must come from the pricing snapshot, which does not
+exist yet. The seam:
+
+- **Type**: `core.models.DesignVocabulary` — `regions`, `ec2_instance_types`,
+  `ebs_volume_types`, `rds_engine_classes` (`"postgres:db.t3.medium"` form),
+  `lb_types`. It sorts and de-duplicates on construction, so prompt bytes are
+  stable no matter how a source assembles the lists.
+- **Today's source**: `stages/vocabulary.py::placeholder_vocabulary()` —
+  clearly marked temporary, values mirroring spend-sentinel's snapshot tables.
+- **Increment-3 change**: build a `DesignVocabulary` from
+  `SnapshotPricingSource` and pass it to `DefaultStageProvider(vocabulary=...)`.
+  No stage changes. Note R44 forbids `stages` importing `pricing`, so the
+  vocabulary must be built by the layer that owns both (the web wiring, R32) —
+  not inside a stage.
+
+## Assumptions (flagged)
+
+- **A-e1 (R44 vs core→stages — structural, like A-d1)**: the engine must run
+  stages, but R44 pins `core → llm` only. So the `Stage` protocol is defined
+  in `core/models.py` (re-exported by `stages/base.py`, the import path stages
+  use) and the engine receives stages through its own `StageProvider`
+  protocol, implemented by `stages/provider.py::DefaultStageProvider`. Neither
+  subpackage imports the other; verified by an AST walk.
+- **A-e2 (opening turn has no user message)**: `POST /api/sessions` runs an
+  interview turn before any user input (A3), but providers require ≥1 message.
+  The interview stage sends a fixed synthetic user turn
+  (`"Begin the interview."`) **only** when the transcript is empty, and it is
+  never stored in the session, so the transcript the user sees and R35 returns
+  stays exactly the real exchange.
+- **A-e3 (`RequirementsSpec.region` is never populated in v1)**: R10 lists the
+  field, but `InterviewTurn` is pinned without a region field, so nothing can
+  set it during the interview. The authoritative region is
+  `FinalDesign.region` (R15/R24). Left `None`; populating it would require
+  either inventing an `InterviewTurn.region` field (spec change) or copying
+  from the design, which no requirement asks for. **Worth a pm ruling.**
+- **A-e4 (an opening turn that reports `complete`)**: nothing forbids the first
+  turn returning `complete=true`. The engine treats it like any completion and
+  chains CANDIDATES, so `start_session` can return a session in SELECTION.
+  The alternative — rejecting a schema-valid response — seemed worse. R34's
+  "the response carries the first question" holds for every realistic script.
+- **A-e5 (required-nullable usage fields)**: R14 gives defaults only for the
+  `count` fields, so `est_*`/`avg_duration_ms` are required-but-nullable —
+  the model must emit an explicit `null`, matching A5's "instructed to emit
+  null" and keeping "missing sizing fields fail validation" true.
+- **A-e6 (extra-field policy)**: `extra="forbid"` is applied to the component
+  models, where R14 pins it. The other stage models keep pydantic's default
+  `extra="ignore"` (the S1 policy the tester already pinned for the wire
+  models) — no requirement asks for more.
+- **A-e7 (two added modules)**: `stages/vocabulary.py` and
+  `stages/provider.py` are not in the spec's file list. Both exist to satisfy
+  R44 (the snapshot seam and the engine injection point respectively); neither
+  adds behavior beyond wiring.
+- **A-e8 (post-interview stages don't replay the transcript)**: R10 pins
+  replay for interview calls only, so CANDIDATES/SELECTION/DESIGN carry the
+  accumulated requirements in the system prompt plus one fixed user turn —
+  deterministic and much cheaper than replaying the interview.
+- **A-e9 (`Session.session_id` required)**: no default, so `core` stays free of
+  randomness; the web layer generates the UUID4 (R33).
+- **A-e10 (`WrongStageError` in the engine)**: the engine refuses operations
+  its stage does not allow rather than leaving the check to the web layer, so
+  the guarantee holds for any caller. It anticipates R36's 409 mapping; no web
+  code was written.
+
+## What the tester needs
+
+- Public API: `core.models` (`StageId`, `Session`, `InterviewTurn`,
+  `RequirementsSpec`, `CandidateOption`, `CandidateSet`, `Selection`,
+  `ComponentKind`, the ten component models, `ArchitectureComponent`,
+  `PillarReview`, `WellArchitectedReview`, `FinalDesign`, `DesignVocabulary`,
+  `Stage`); `core.engine` (`Engine(client, stages)` with `start_session`,
+  `submit_message`, `select_candidate`; `LEGAL_TRANSITIONS`,
+  `MAX_INTERVIEW_TURNS`, `FORCED_COMPLETE_ASSUMPTION`, `IllegalTransitionError`,
+  `WrongStageError`, `UnknownCandidateError`, `StageProvider`);
+  `stages.provider.DefaultStageProvider`; `stages.base`
+  (`render_prompt`, `load_template`, `bullet_list`, `inline_list`);
+  `stages.vocabulary.placeholder_vocabulary`; the per-stage classes and their
+  fixed user-turn constants.
+- AC3 and AC4 are now assertable in full; AC1 can swap its stand-in for the
+  real `InterviewTurn`. AC2's engine half (session unchanged after a
+  `StageError`) is assertable via `Engine`; its HTTP half waits for increment 4.
+- The three open bugs from increment 1a are untouched (reviewer's call). BUG-2
+  matters more now that R9/R12/R13 validators exist — all their messages are
+  written to name fields and rules only, never model-supplied values, so none
+  of them widens the hole.
+
+## How to run
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/ruff check .            # clean
+.venv/bin/python -m mypy          # clean (strict, 17 files)
+```
+
+Verified by hand with `FixtureLLMClient`: full happy path
+INTERVIEW→CANDIDATES→SELECTION→DESIGN→COMPLETE in 5 LLM calls with the input
+session left untouched at every step; transcript replay and sorted region
+enumeration; DESIGN prompt enumerations sorted and prompts byte-identical
+across two runs; the 8-turn cap (8 interview calls, no 9th, `forced_complete`,
+the exact assumption string, all 8 turns' notes in order, 8th question
+discarded); unknown candidate id and both wrong-stage directions rejected with
+zero LLM calls; a `Selection` echo mismatch repairing to success; a mid-chain
+CANDIDATES failure leaving the stored session byte-identical and replaying
+successfully; an illegal transition raising `IllegalTransitionError` rather
+than `StageError`; every R14 kind validating and every pinned constraint
+rejecting; all five pillars required; and the four prompt templates present in
+the built wheel.
