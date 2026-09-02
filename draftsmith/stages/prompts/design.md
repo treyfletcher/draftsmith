@@ -20,6 +20,7 @@ $rationale
 Rules:
 
 - Set `region` to exactly one of the supported regions: $regions
+  $intended_region
 - Every component must use one of these kinds, with that kind's sizing fields
   and no others: $component_kinds
 - For `ec2_instance`, `instance_type` must be one of: $ec2_instance_types

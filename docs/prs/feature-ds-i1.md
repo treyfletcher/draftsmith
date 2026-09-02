@@ -177,12 +177,10 @@ exist yet. The seam:
   (`"Begin the interview."`) **only** when the transcript is empty, and it is
   never stored in the session, so the transcript the user sees and R35 returns
   stays exactly the real exchange.
-- **A-e3 (`RequirementsSpec.region` is never populated in v1)**: R10 lists the
-  field, but `InterviewTurn` is pinned without a region field, so nothing can
-  set it during the interview. The authoritative region is
-  `FinalDesign.region` (R15/R24). Left `None`; populating it would require
-  either inventing an `InterviewTurn.region` field (spec change) or copying
-  from the design, which no requirement asks for. **Worth a pm ruling.**
+- **A-e3 (`RequirementsSpec.region` was unpopulatable) — RESOLVED by owner**:
+  the spec was amended (2026-08-28, commit `ca11598`): `InterviewTurn` gains
+  `region: str | None = None`, and the engine accumulates last-non-null-wins.
+  Implemented — see "Region amendment" below.
 - **A-e4 (an opening turn that reports `complete`)**: nothing forbids the first
   turn returning `complete=true`. The engine treats it like any completion and
   chains CANDIDATES, so `start_session` can return a session in SELECTION.
@@ -254,3 +252,33 @@ successfully; an illegal transition raising `IllegalTransitionError` rather
 than `StageError`; every R14 kind validating and every pinned constraint
 rejecting; all five pillars required; and the four prompt templates present in
 the built wheel.
+
+
+## Region amendment (2026-08-28, resolves A-e3)
+
+Implemented per the amended R8/R9/R10 and the new A11; surgical, no refactors.
+
+- `core/models.py::InterviewTurn.region: str | None = None` — outside the
+  question/complete XOR, settable on any turn including the completing one,
+  free-string at model time (snapshot validation stays at cost time, R24).
+  `RequirementsSpec.region`'s docstring records the accumulation rule.
+- `core/engine.py::_advance_interview` — last non-null region wins; a turn
+  with `region=None`, or omitting the field, leaves the accumulated value
+  untouched and never resets it.
+- `stages/prompts/interview.md` — now tells the model to report the region in
+  the `region` field as soon as it is known and to set it again on a later
+  turn that corrects it, leaving it null while unknown.
+- `stages/prompts/design.md` + `stages/design.py::intended_region_line` — the
+  accumulated region is supplied to the DESIGN prompt; when it was never
+  established the prompt carries the neutral `NO_INTENDED_REGION` line
+  instead, so an unset region is not an error (A11). Both branches are fixed
+  strings, so prompts stay byte-stable.
+
+**Tester**: AC3's and AC4's new clauses are now assertable — a completing turn
+carrying `region`, a questioning turn carrying an unsupported region string
+(both valid), the `"us-west-2"` → `null` → `"eu-west-1"` accumulation ending
+at `eu-west-1`, and a region-free interview leaving it `None` through to a
+successful DESIGN. Worth covering both the explicit-`null` and
+omitted-field forms of "no region this turn", plus
+`stages.design.NO_INTENDED_REGION` appearing in the DESIGN prompt exactly when
+the region is unset. The tester's existing 236 tests pass unchanged.

@@ -25,6 +25,20 @@ from draftsmith.stages.base import bullet_list, inline_list, render_prompt
 
 DESIGN_USER_TURN = "Produce the final design."
 
+#: Rendered into the prompt when the interview never established a region
+#: (A11): an unset region is not an error, the model simply chooses.
+NO_INTENDED_REGION = (
+    "The interview did not establish a target region; choose the most "
+    "appropriate supported region."
+)
+
+
+def intended_region_line(region: str | None) -> str:
+    """The prompt's intended-region sentence, or the A11 fallback."""
+    if region is None:
+        return NO_INTENDED_REGION
+    return f"The interview established this intended region: {region}"
+
 #: The closed kind list, sorted so the prompt is byte-stable (R8, R14).
 COMPONENT_KINDS: tuple[str, ...] = tuple(sorted(kind.value for kind in ComponentKind))
 
@@ -60,6 +74,7 @@ class DesignStage:
                 chosen_summary=chosen.summary,
                 rationale=session.selection.rationale,
                 regions=inline_list(vocab.regions),
+                intended_region=intended_region_line(session.requirements.region),
                 component_kinds=inline_list(COMPONENT_KINDS),
                 ec2_instance_types=inline_list(vocab.ec2_instance_types),
                 ebs_volume_types=inline_list(vocab.ebs_volume_types),
