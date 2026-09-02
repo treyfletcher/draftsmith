@@ -14,6 +14,11 @@ applies to every otherwise-priceable component), ``service_not_in_snapshot``
 is ``None``), ``rate_not_in_snapshot`` (``get_rate`` returned ``None`` for a
 key the formula needs). The region check never raises (R24): an unsupported
 region yields an honest estimate with everything unpriced.
+
+:func:`render_cost_md` renders the finished estimate as ``cost-estimate.md``
+(R26): the components table, the total, the unpriced list when non-empty, the
+fixed "Not included" section, and the snapshot footer. Rendering is formatting
+only, and every engine-derived string goes through the single shared escaper.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from draftsmith.core.models import (
     S3BucketComponent,
     SqsQueueComponent,
 )
+from draftsmith.deliverables.escape import escape
 from draftsmith.pricing.source import PricingSource
 
 #: AWS monthly-estimate convention (A6); not configurable.
@@ -309,3 +315,77 @@ class _Rates:
         if rate is None:
             raise _Unpriced(UnpricedReason.RATE_NOT_IN_SNAPSHOT)
         return rate
+
+
+# --- Rendering (R26) ---------------------------------------------------------
+
+#: The fixed "Not included" list, exactly the six items R26 names. Constant
+#: text, so it is identical in every estimate and needs no escaping.
+NOT_INCLUDED = (
+    "S3 requests and data transfer",
+    "NAT gateway data processing",
+    "Load balancer capacity units (LCUs)",
+    "CloudWatch usage",
+    "All free tiers",
+    "Provisioned-capacity DynamoDB",
+)
+
+#: Human wording for each R23 reason; keyed by the enum, never by model text.
+REASON_TEXT = {
+    UnpricedReason.SERVICE_NOT_IN_SNAPSHOT: "service not in the pricing snapshot",
+    UnpricedReason.RATE_NOT_IN_SNAPSHOT: "rate not in the pricing snapshot",
+    UnpricedReason.USAGE_DEPENDENT: "usage estimate not established",
+    UnpricedReason.REGION_NOT_IN_SNAPSHOT: "region not in the pricing snapshot",
+}
+
+
+def render_cost_md(estimate_result: CostEstimate) -> str:
+    """Render ``cost-estimate.md`` from a finished estimate (R26).
+
+    Formatting only: the numbers were computed in :func:`estimate`. Component
+    names are engine-derived and pass through the single shared escaper; kinds,
+    reasons and amounts are closed-enum or Decimal values.
+    """
+    lines: list[str] = []
+    lines.append("# Monthly cost estimate")
+    lines.append("")
+
+    lines.append("## Components")
+    lines.append("")
+    if estimate_result.priced:
+        lines.append("| Component | Kind | Monthly USD |")
+        lines.append("| --- | --- | ---: |")
+        for component in estimate_result.priced:
+            lines.append(
+                f"| {escape(component.name)} | {component.kind.value} "
+                f"| {component.monthly_usd:.2f} |"
+            )
+    else:
+        lines.append("No components could be priced.")
+    lines.append("")
+    lines.append(f"**Total: {estimate_result.total_monthly_usd:.2f} USD per month**")
+    lines.append("")
+
+    if estimate_result.unpriced:
+        lines.append("## Unpriced components")
+        lines.append("")
+        lines.append("| Component | Kind | Reason |")
+        lines.append("| --- | --- | --- |")
+        for entry in estimate_result.unpriced:
+            lines.append(
+                f"| {escape(entry.name)} | {entry.kind.value} "
+                f"| {REASON_TEXT[entry.reason]} |"
+            )
+        lines.append("")
+
+    lines.append("## Not included")
+    lines.append("")
+    lines.extend(f"- {item}" for item in NOT_INCLUDED)
+    lines.append("")
+
+    lines.append(
+        f"Pricing snapshot {escape(estimate_result.snapshot_version)} "
+        f"({escape(estimate_result.snapshot_date)}) — region "
+        f"{escape(estimate_result.region)}"
+    )
+    return "\n".join(lines) + "\n"
