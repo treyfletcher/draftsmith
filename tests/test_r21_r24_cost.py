@@ -18,6 +18,7 @@ import pytest
 from draftsmith.core.models import ComponentKind, FinalDesign
 from draftsmith.deliverables.cost import (
     HOURS_PER_MONTH,
+    MAX_COMPONENT_MONTHLY_USD,
     MILLION,
     CostEstimate,
     UnpricedReason,
@@ -752,16 +753,11 @@ class TestAdversarial:
 
     @pytest.mark.parametrize(
         ("invocations", "duration_ms"),
-        [(10**18, 10**18), (10**30, 10**30), (2**63, 2**63)],
-    )
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-4 (see docs/test-reports/feature-ds-i2.md): model-valid but absurd "
-        "usage magnitudes push the Decimal past the default 28-digit context, so "
-        "_cents' quantize raises decimal.InvalidOperation out of estimate() — R24's "
-        "'always renders' and R23's 'never dropped' both break",
+        [(10**18, 10**18), (10**30, 10**30), (2**63, 2**63), (10**400, 10**400)],
     )
     def test_absurd_magnitudes_never_raise(self, invocations: int, duration_ms: int) -> None:
+        """BUG-4 (fixed): a figure past MAX_COMPONENT_MONTHLY_USD is not a
+        credible estimate and is listed usage_dependent — never an exception."""
         est = estimate(
             design(
                 [
@@ -776,7 +772,34 @@ class TestAdversarial:
             SOURCE,
         )
         assert est.total_monthly_usd.is_finite()
-        assert len(est.priced) + len(est.unpriced) == 1
+        assert est.priced == ()
+        assert [u.reason for u in est.unpriced] == [UnpricedReason.USAGE_DEPENDENT]
+
+    @pytest.mark.parametrize(
+        "sizing",
+        [
+            {"kind": "ec2_instance", "instance_type": "t3.micro", "count": 10**40},
+            {"kind": "ebs_volume", "volume_type": "gp3", "size_gb": 10**40},
+            {"kind": "nat_gateway", "count": 10**40},
+            {"kind": "rds_instance", "engine": "postgres", "instance_class": "db.t3.micro",
+             "multi_az": False, "storage_type": "gp2", "allocated_storage_gb": 10**40},
+        ],
+    )
+    def test_absurd_sizing_fields_never_raise(self, sizing: dict[str, Any]) -> None:
+        """BUG-4 is wider than the usage fields: count/size_gb/allocated_storage_gb
+        are lower-bounded only (R14), so the guard is on the computed figure."""
+        est = estimate(design([component(**sizing)]), SOURCE)
+        assert est.priced == ()
+        assert [u.reason for u in est.unpriced] == [UnpricedReason.USAGE_DEPENDENT]
+
+    def test_magnitude_cap_boundary(self) -> None:
+        """Just under the cap prices; just over is usage_dependent."""
+        per_gb = rate("aws_s3", "standard_gb_month")
+        under = int(MAX_COMPONENT_MONTHLY_USD / per_gb) - 1
+        over = int(MAX_COMPONENT_MONTHLY_USD / per_gb) + 1
+        assert estimate(design([component("s3_bucket", est_storage_gb=under)]), SOURCE).priced
+        est = estimate(design([component("s3_bucket", est_storage_gb=over)]), SOURCE)
+        assert [u.reason for u in est.unpriced] == [UnpricedReason.USAGE_DEPENDENT]
 
     def test_absurd_magnitudes_never_produce_infinity_when_they_do_not_raise(self) -> None:
         est = estimate(
@@ -805,18 +828,23 @@ class TestAdversarial:
              "est_storage_gb": -50},
         ],
     )
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-5 (see docs/test-reports/feature-ds-i2.md): negative usage values are "
-        "model-valid (R14 gives est_* no lower bound) and price to NEGATIVE dollars that "
-        "offset the total — a cost-masking vector; should fail closed (unpriced or "
-        "rejected), never a negative monthly figure (also S12)",
-    )
     def test_negative_usage_never_prices_negative(self, sizing: dict[str, Any]) -> None:
+        """BUG-5 (fixed): a negative usage figure is not a credible estimate —
+        listed usage_dependent rather than priced to negative dollars."""
         est = estimate(design([component(**sizing)]), SOURCE)
-        for priced in est.priced:
-            assert priced.monthly_usd >= 0
-        assert est.total_monthly_usd >= 0
+        assert est.priced == ()
+        assert [u.reason for u in est.unpriced] == [UnpricedReason.USAGE_DEPENDENT]
+        assert est.total_monthly_usd == 0
+
+    def test_negative_term_cannot_hide_behind_a_positive_one(self) -> None:
+        """A negative duration times positive invocations netted to 0.00 before
+        the fix — the masking is per term, so the check is per field."""
+        est = estimate(
+            design([component("lambda_function", memory_mb=128,
+                              est_invocations_per_month=1000, avg_duration_ms=-5)]),
+            SOURCE,
+        )
+        assert [u.reason for u in est.unpriced] == [UnpricedReason.USAGE_DEPENDENT]
 
     def test_zero_usage_prices_to_zero_not_unpriced(self) -> None:
         est = estimate(
@@ -839,3 +867,53 @@ class TestAdversarial:
         each = cents(rate("aws_instance", "t3.micro") * HOURS_PER_MONTH)
         assert len(est.priced) == 500
         assert est.total_monthly_usd == each * 500
+
+
+class TestNeverRaisesSweep:
+    """R23/R24 property: estimate() never raises and always accounts for every
+    component, for ANY model-valid FinalDesign — swept over every kind with
+    every integer field driven through zero, negatives, and magnitudes from 1
+    to 10**400 (Python ints are unbounded and R14 caps only memory_mb).
+    """
+
+    EXTREMES = (0, 1, -1, -(10**9), 10**6, 10**12, 10**18, 10**30, 2**63, 10**100, 10**400)
+    NULLABLE = (None,)
+
+    @staticmethod
+    def field_grid() -> list[dict[str, Any]]:
+        E, N = TestNeverRaisesSweep.EXTREMES, TestNeverRaisesSweep.NULLABLE
+        grid: list[dict[str, Any]] = []
+        for v in E:
+            if v >= 1:
+                grid += [
+                    {"kind": "ec2_instance", "instance_type": "t3.micro", "count": v},
+                    {"kind": "ebs_volume", "volume_type": "gp3", "size_gb": v, "count": v},
+                    {"kind": "nat_gateway", "count": v},
+                    {"kind": "rds_instance", "engine": "postgres", "instance_class": "db.t3.micro",
+                     "multi_az": True, "storage_type": "gp2", "allocated_storage_gb": v},
+                ]
+        for a in E + N:
+            for b in E + N:
+                grid.append({"kind": "lambda_function", "memory_mb": 10240,
+                             "est_invocations_per_month": a, "avg_duration_ms": b})
+                grid.append({"kind": "dynamodb_table", "est_reads_per_month": a,
+                             "est_writes_per_month": b, "est_storage_gb": a})
+            grid.append({"kind": "s3_bucket", "est_storage_gb": a})
+            grid.append({"kind": "sqs_queue", "queue_type": "fifo", "est_requests_per_month": a})
+        return grid
+
+    @pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "ap-southeast-2"])
+    def test_estimate_never_raises_for_any_model_valid_design(self, region: str) -> None:
+        comps = [
+            component(spec["kind"], name=f"c{i}", **{k: v for k, v in spec.items() if k != "kind"})
+            for i, spec in enumerate(self.field_grid())
+        ]
+        comps.append(component("other", name="o", description="d"))
+        est = estimate(design(comps, region=region), SOURCE)   # must not raise
+        assert len(est.priced) + len(est.unpriced) == len(comps)
+        assert est.total_monthly_usd.is_finite()
+        assert est.total_monthly_usd >= 0
+        for priced in est.priced:
+            assert priced.monthly_usd.is_finite()
+            assert 0 <= priced.monthly_usd <= MAX_COMPONENT_MONTHLY_USD
+        assert est.total_monthly_usd == sum((p.monthly_usd for p in est.priced), Decimal(0))

@@ -48,6 +48,17 @@ MILLION = Decimal("1000000")
 _CENTS = Decimal("0.01")
 _ZERO = Decimal("0.00")
 
+#: Largest monthly figure the mapper will present as a price (BUG-4). R14
+#: bounds the usage fields and the ``count``/``size_gb``/``allocated_storage_gb``
+#: sizing fields only from below, so a model-valid design can carry 10**40
+#: instances; above this cap the figure is not a credible estimate — and the
+#: Decimal math would leave the default 28-digit context, where ``quantize``
+#: raises instead of rounding. Such a component is listed ``usage_dependent``:
+#: its usage/sizing figures were not credibly established. (S12/S13: the
+#: durable fix is upper bounds in R14; this keeps R24's never-raise contract
+#: meanwhile.)
+MAX_COMPONENT_MONTHLY_USD = Decimal("1e15")
+
 
 class SnapshotMetaLike(Protocol):
     """The provenance fields the estimate records (structural)."""
@@ -152,12 +163,14 @@ def estimate(design: FinalDesign, source: SnapshotSource) -> CostEstimate:
     for component in design.components:
         try:
             terms = _price_component(component, design.region, source, region_supported)
+            raw = sum((amount for _label, amount in terms), Decimal(0))
+            _guard_magnitude(raw)
         except _Unpriced as exc:
             unpriced.append(
                 UnpricedComponent(name=component.name, kind=component.kind, reason=exc.reason)
             )
             continue
-        monthly = _cents(sum((amount for _label, amount in terms), Decimal(0)))
+        monthly = _cents(raw)
         priced.append(
             PricedComponent(
                 name=component.name,
@@ -264,12 +277,24 @@ def _price_component(
 def _usage(value: int | None) -> Decimal:
     """A usage field the formula needs; ``None`` is ``usage_dependent`` (rule 3).
 
+    A negative value is ``usage_dependent`` too (BUG-5): R14 gives the usage
+    fields no lower bound, and a negative estimate would price to negative
+    dollars that offset the total — a cost-masking vector, the class
+    spend-sentinel's negative-size bug occupied. "Usage not credibly
+    established" is the honest reading; zero stays priceable (0.00).
+
     Checked before any rate lookup so the priority order holds even when the
     rate would also be missing.
     """
-    if value is None:
+    if value is None or value < 0:
         raise _Unpriced(UnpricedReason.USAGE_DEPENDENT)
     return Decimal(value)
+
+
+def _guard_magnitude(raw: Decimal) -> None:
+    """Refuse to present a non-finite or absurd monthly figure as a price (BUG-4)."""
+    if not raw.is_finite() or raw > MAX_COMPONENT_MONTHLY_USD:
+        raise _Unpriced(UnpricedReason.USAGE_DEPENDENT)
 
 
 class _Rates:
