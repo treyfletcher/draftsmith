@@ -1,0 +1,156 @@
+{
+  "name": "serverless_api",
+  "description": "R17 (b): a serverless API — Lambda + DynamoDB + S3 + SQS — with usage volumes established in the interview.",
+  "session_id": "eval-serverless",
+  "interview": [
+    {
+      "turn": {
+        "notes": [],
+        "assumptions": [],
+        "question": "What does the system do, and who calls it?",
+        "complete": false
+      },
+      "user_message": "A public REST API that mobile apps call to upload photos and fetch their metadata."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Public REST API used by mobile apps",
+          "Uploads photos and serves their metadata"
+        ],
+        "assumptions": [],
+        "question": "How many requests per month do you expect, how much data will you store, and which region?",
+        "complete": false
+      },
+      "user_message": "Around 20 million API calls a month, about 2 TB of photos, and users are mostly in Europe."
+    },
+    {
+      "turn": {
+        "notes": [
+          "About 20 million API requests per month",
+          "Roughly 2 TB of photo storage"
+        ],
+        "assumptions": [
+          "Target region is eu-west-1 to be near European users"
+        ],
+        "question": "Do uploads need any asynchronous processing, and what latency and availability do you need?",
+        "complete": false,
+        "region": "eu-west-1"
+      },
+      "user_message": "Yes, we generate thumbnails after upload. Latency under a second is fine; no strict availability SLA."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Thumbnails are generated asynchronously after upload",
+          "Sub-second latency is acceptable",
+          "No formal availability SLA"
+        ],
+        "assumptions": [
+          "Metadata volume is small relative to photo storage"
+        ],
+        "question": null,
+        "complete": true
+      }
+    }
+  ],
+  "candidates": {
+    "options": [
+      {
+        "id": "serverless",
+        "title": "Fully serverless API",
+        "summary": "API Gateway and Lambda serve the API, DynamoDB stores metadata, S3 holds the photos, and an SQS queue decouples thumbnail generation into a second Lambda.",
+        "tradeoffs": [
+          "Per-request pricing grows linearly with traffic",
+          "Lambda cold starts on infrequent paths"
+        ]
+      },
+      {
+        "id": "containers",
+        "title": "Containers with a managed database",
+        "summary": "An ECS service behind an ALB handles the API and thumbnailing, with RDS for metadata and S3 for photos.",
+        "tradeoffs": [
+          "Always-on compute regardless of traffic",
+          "More infrastructure to operate"
+        ]
+      }
+    ]
+  },
+  "candidate_id": "serverless",
+  "selection": {
+    "candidate_id": "serverless",
+    "rationale": "At 20 million monthly requests with no strict SLA and asynchronous thumbnailing already in the requirements, the serverless option minimises operations and scales with the mobile apps' bursty traffic. Keep an eye on request-based costs if traffic grows past a few hundred million calls a month."
+  },
+  "design": {
+    "title": "Serverless photo API",
+    "overview": "Mobile clients call an HTTP API backed by a Lambda function that writes metadata to DynamoDB and returns pre-signed S3 upload URLs. S3 upload events enqueue thumbnail jobs on SQS, consumed by a second Lambda.",
+    "region": "eu-west-1",
+    "components": [
+      {
+        "kind": "other",
+        "name": "HTTP API gateway",
+        "summary": "Public entry point routing to the API function",
+        "description": "Amazon API Gateway HTTP API"
+      },
+      {
+        "kind": "lambda_function",
+        "name": "api handler",
+        "summary": "Serves metadata reads and issues upload URLs",
+        "memory_mb": 512,
+        "est_invocations_per_month": 20000000,
+        "avg_duration_ms": 120
+      },
+      {
+        "kind": "lambda_function",
+        "name": "thumbnail worker",
+        "summary": "Generates thumbnails from the queue",
+        "memory_mb": 1024,
+        "est_invocations_per_month": 2000000,
+        "avg_duration_ms": 800
+      },
+      {
+        "kind": "dynamodb_table",
+        "name": "photo metadata",
+        "summary": "On-demand table keyed by user and photo id",
+        "est_reads_per_month": 30000000,
+        "est_writes_per_month": 4000000,
+        "est_storage_gb": 20
+      },
+      {
+        "kind": "s3_bucket",
+        "name": "photo store",
+        "summary": "Original photos and thumbnails",
+        "est_storage_gb": 2000
+      },
+      {
+        "kind": "sqs_queue",
+        "name": "thumbnail jobs",
+        "summary": "Decouples upload from thumbnail generation",
+        "queue_type": "standard",
+        "est_requests_per_month": 6000000
+      }
+    ],
+    "well_architected": {
+      "operational_excellence": {
+        "notes": "Everything is deployed from infrastructure as code; Lambda versions allow instant rollback.",
+        "risks": []
+      },
+      "security": {
+        "notes": "Pre-signed URLs scope uploads to a single object; the bucket blocks public access.",
+        "risks": []
+      },
+      "reliability": {
+        "notes": "Managed services are multi-AZ by default; the queue absorbs worker failures with retries.",
+        "risks": []
+      },
+      "performance_efficiency": {
+        "notes": "Lambda scales per request; memory sizes are tuned to the thumbnail workload.",
+        "risks": []
+      },
+      "cost_optimization": {
+        "notes": "Costs scale with usage; S3 storage dominates at 2 TB — consider lifecycle rules to Infrequent Access.",
+        "risks": []
+      }
+    }
+  }
+}
