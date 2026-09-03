@@ -355,9 +355,10 @@ class AnthropicClient:
 
         Raises:
             LLMAuthError | LLMTransportError | LLMResponseError: only these
-                (R2), with messages assembled from this module's constants and
-                raised ``from None`` so no provider text survives anywhere on
-                the exception (R42, A-k1).
+                (R2), with messages assembled from this module's constants
+                and raised *outside* the handler, so neither ``__cause__`` nor
+                ``__context__`` reaches the SDK exception and no provider text
+                survives anywhere on what is raised (R42, A-k1).
         """
         payload = build_request(request, self.model_id)
         failure: LLMError | None = None

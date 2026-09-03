@@ -23,8 +23,11 @@ Request bodies, response bodies, prompt text, headers, credentials and
 environment-variable values therefore have no path into a message at all.
 Classification reads provider error codes but never echoes them: a recognized
 code selects one of our own summaries, and an unrecognized one selects the
-generic summary. Adapters also raise with ``from None`` so provider text cannot
-reach a traceback either (A-k1).
+generic summary. Adapters also capture a provider exception and raise *outside*
+the handler, so neither ``__cause__`` nor ``__context__`` on what they raise
+reaches the provider's exception, and provider text cannot survive on a
+traceback either (A-k1). ``raise ... from None`` would not do this: it clears
+the implicit cause chain's *display*, but leaves ``__context__`` set.
 
 The increment-4 review flagged that the web layer's 502 handling guarantees only
 *shape* (single line, length cap) — see S25 — so this module is what guarantees
