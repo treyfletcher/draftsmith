@@ -132,6 +132,46 @@ class TestZipMetadataR31:
             assert info.external_attr == FIXED_EXTERNAL_ATTR
             assert info.create_system == 3  # Unix, not the running platform
 
+    def test_r31_create_system_is_pinned_not_inherited_from_the_platform(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """S22: ``ZipInfo.create_system`` defaults to 3 on Linux, so asserting
+        ``== 3`` on this platform passes whether or not the code pins it — the
+        pin would silently disappear and AC6's cross-platform byte identity
+        with it. Simulate a non-Unix default and require the value to survive.
+        """
+        real_zipinfo = zipfile.ZipInfo
+
+        class WindowsDefaultZipInfo(real_zipinfo):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+                self.create_system = 0  # what a Windows interpreter would set
+
+        monkeypatch.setattr(zipfile, "ZipInfo", WindowsDefaultZipInfo)
+        raw = build_terraform_zip(render_skeleton(design()))
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            systems = {info.create_system for info in zf.infolist()}
+        assert systems == {3}, systems
+
+    def test_r31_bytes_are_identical_under_a_foreign_platform_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The whole point of the pin: the archive bytes must not depend on the
+        interpreter's platform (R46 "across runs and processes")."""
+        files = render_skeleton(design())
+        native = build_terraform_zip(files)
+
+        real_zipinfo = zipfile.ZipInfo
+
+        class WindowsDefaultZipInfo(real_zipinfo):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+                self.create_system = 0
+                self.external_attr = 0o600 << 16
+
+        monkeypatch.setattr(zipfile, "ZipInfo", WindowsDefaultZipInfo)
+        assert build_terraform_zip(files) == native
+
     def test_r31_fixed_compression(self) -> None:
         for info in self.zip_infos():
             assert info.compress_type == zipfile.ZIP_DEFLATED

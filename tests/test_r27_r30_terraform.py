@@ -282,9 +282,18 @@ class TestCommentR29:
         assert comment(f"a{char}b") == "# ab"
 
     def test_r29_truncated_to_200_characters(self) -> None:
+        # R29 pins the literal 200. Asserting against MAX_COMMENT_CHARS alone
+        # is self-referential — it follows the constant, so a change to the
+        # spec-pinned length would pass. Pin the number, then the constant.
         result = comment("y" * 500)
-        assert result == "# " + "y" * MAX_COMMENT_CHARS
-        assert len(result) == MAX_COMMENT_CHARS + 2
+        assert result == "# " + "y" * 200
+        assert len(result) == 202
+        assert MAX_COMMENT_CHARS == 200
+
+    @pytest.mark.parametrize("length", [199, 200, 201, 500])
+    def test_r29_truncation_boundary(self, length: int) -> None:
+        body = comment("y" * length)[2:]
+        assert len(body) == min(length, 200)
 
     def test_r29_always_a_single_hash_prefixed_line(self) -> None:
         for text in ["", "   ", "plain", "a\nb\nc", "\x00\x07", "#" * 10]:
