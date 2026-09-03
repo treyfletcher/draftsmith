@@ -27,7 +27,7 @@ from typing import Any
 from draftsmith.adapters import (
     ProviderUnavailableError,
     adapter_message,
-    safe_class_name,
+    safe_label,
     sdk_installed,
 )
 from draftsmith.llm.client import (
@@ -228,26 +228,31 @@ def classify_failure(*, exception_name: str, status_code: int | None = None) -> 
     Takes only plain values so it is testable without the SDK. Nothing from the
     provider's body reaches the message (R42).
 
+    **Where sanitization happens (BUG-10, S32).** Matching ``exception_name``
+    against this module's own frozensets cannot echo it — set membership returns
+    a bool. Interpolating it into a message can, so it goes through
+    :func:`~draftsmith.adapters.safe_label` on the way into
+    :func:`~draftsmith.adapters.adapter_message` and nowhere else. This function
+    is public and it is the one that builds the message, so the R42 guarantee is
+    a property of *it* rather than of whatever the caller did first.
+
     Order matters: key problems first (retrying cannot help), then rate limits
     and server faults (retrying can), then any other 4xx as a rejected request.
     Anything unrecognized is treated as transport, which is retryable — the
     honest default when the adapter does not know what happened.
     """
+    label = safe_label(exception_name)
     if exception_name in AUTH_EXCEPTION_NAMES or status_code in (401, 403):
-        return LLMAuthError(adapter_message(exception_name, AUTH_SUMMARY, status=status_code))
+        return LLMAuthError(adapter_message(label, AUTH_SUMMARY, status=status_code))
     if (
         exception_name in TRANSPORT_EXCEPTION_NAMES
         or status_code == 429
         or (status_code is not None and status_code >= 500)
     ):
-        return LLMTransportError(
-            adapter_message(exception_name, THROTTLED_SUMMARY, status=status_code)
-        )
+        return LLMTransportError(adapter_message(label, THROTTLED_SUMMARY, status=status_code))
     if status_code is not None and 400 <= status_code < 500:
-        return LLMResponseError(
-            adapter_message(exception_name, REJECTED_SUMMARY, status=status_code)
-        )
-    return LLMTransportError(adapter_message(exception_name, FAILED_SUMMARY, status=status_code))
+        return LLMResponseError(adapter_message(label, REJECTED_SUMMARY, status=status_code))
+    return LLMTransportError(adapter_message(label, FAILED_SUMMARY, status=status_code))
 
 
 def failure_shape(exc: BaseException) -> tuple[str, int | None]:
@@ -255,10 +260,13 @@ def failure_shape(exc: BaseException) -> tuple[str, int | None]:
 
     Duck-typed on ``exc.status_code``, which every ``anthropic.APIStatusError``
     carries, so no SDK import is needed here or in the tests.
+
+    The class name is returned raw; :func:`classify_failure` matches on it and
+    sanitizes it into the message label (BUG-10).
     """
     status = getattr(exc, "status_code", None)
     return (
-        safe_class_name(exc),
+        type(exc).__name__,
         status if isinstance(status, int) and not isinstance(status, bool) else None,
     )
 

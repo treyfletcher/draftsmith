@@ -404,23 +404,37 @@ class TestHostileExceptionsThroughClassification:
         type(fake).__name__ = secret
         assert_clean(module.failure_from_exception(fake), label=f"production/{module.__name__}")
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-10 (see docs/test-reports/feature-ds-i5.md): `classify_failure` is "
-        "public and exported, documents that it takes 'only plain values', and "
-        "interpolates its `exception_name` argument straight into the message as the "
-        "label — `safe_class_name` is applied only upstream in `failure_shape`. A caller "
-        "that hands it a provider string gets it echoed verbatim into an LLMError that "
-        "R36 renders into an HTTP body. Present in both adapters; the production path "
-        "through `failure_from_exception` is safe today. Sanitizing at the boundary "
-        "(inside classify_failure) makes the property hold for every caller.",
-    )
     @pytest.mark.parametrize("module", [bedrock_adapter, anthropic_adapter], ids=["b", "a"])
     def test_r42_classify_failure_sanitizes_its_own_exception_name(self, module: Any) -> None:
+        """BUG-10 (fixed): classify_failure is public and builds the message, so
+        the R42 guarantee is a property of the function, not of the call graph
+        that happens to sanitize upstream in failure_shape."""
         error = module.classify_failure(
             exception_name=SECRETS["auth_header"], status_code=500
         )
         assert_clean(error, label=f"classify/{module.__name__}")
+
+    @pytest.mark.parametrize("module", [bedrock_adapter, anthropic_adapter], ids=["b", "a"])
+    @pytest.mark.parametrize("secret_key", sorted(SECRETS))
+    def test_r42_no_secret_survives_classify_failure_as_a_direct_caller(
+        self, module: Any, secret_key: str
+    ) -> None:
+        """Every sentinel, handed straight to the public function the way a
+        future third adapter or retry wrapper would."""
+        secret = SECRETS[secret_key]
+        for status in (None, 401, 429, 400, 500):
+            error = module.classify_failure(exception_name=secret, status_code=status)
+            assert_clean(error, label=f"classify/{module.__name__}/{secret_key}")
+            assert secret not in str(error)
+
+    @pytest.mark.parametrize("module", [bedrock_adapter, anthropic_adapter], ids=["b", "a"])
+    def test_r42_classify_failure_still_reports_a_real_exception_name(
+        self, module: Any
+    ) -> None:
+        """The guard is idempotent for the production path: a genuine SDK class
+        name still reaches the message."""
+        error = module.classify_failure(exception_name="ThrottlingException", status_code=429)
+        assert "ThrottlingException" in str(error)
 
     def test_r42_a_secret_shaped_status_code_cannot_smuggle_text(self) -> None:
         """Only an int reaches the message, so a string status is dropped."""

@@ -35,6 +35,7 @@ from draftsmith.adapters import bedrock as bedrock_adapter
 from draftsmith.llm.client import (
     LLMAuthError,
     LLMClient,
+    LLMError,
     LLMRequest,
     LLMResponse,
     LLMResponseError,
@@ -643,6 +644,48 @@ class TestClassificationR41:
         assert isinstance(error, LLMAuthError)
         assert error.retryable is False
         assert "AWS_REGION" in str(error)
+
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (bedrock_adapter.AUTH_EXCEPTION_NAMES, LLMAuthError),
+            (bedrock_adapter.CONFIG_EXCEPTION_NAMES, LLMAuthError),
+            (bedrock_adapter.TRANSPORT_EXCEPTION_NAMES, LLMTransportError),
+        ],
+        ids=["auth", "config", "transport"],
+    )
+    def test_r41_bedrock_name_tables_classify_through_the_production_path(
+        self, names: frozenset[str], expected: type[LLMError]
+    ) -> None:
+        """The tables are keyed on real botocore class names, and the path that
+        actually runs is `failure_from_exception`, not `classify_failure`.
+
+        Pinned separately because the two can diverge: `failure_shape` used to
+        sanitize the class name before classification, which silently demoted
+        every table entry that does not end in Error/Exception (botocore's
+        `ProfileNotFound`) to the generic retryable default. Direct
+        `classify_failure` tests could not see it.
+        """
+        for name in sorted(names):
+            exc = type(name, (Exception,), {})()
+            error = bedrock_adapter.failure_from_exception(exc)
+            assert isinstance(error, expected), f"{name} classified as {type(error).__name__}"
+
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (anthropic_adapter.AUTH_EXCEPTION_NAMES, LLMAuthError),
+            (anthropic_adapter.TRANSPORT_EXCEPTION_NAMES, LLMTransportError),
+        ],
+        ids=["auth", "transport"],
+    )
+    def test_r41_anthropic_name_tables_classify_through_the_production_path(
+        self, names: frozenset[str], expected: type[LLMError]
+    ) -> None:
+        for name in sorted(names):
+            exc = type(name, (Exception,), {})()
+            error = anthropic_adapter.failure_from_exception(exc)
+            assert isinstance(error, expected), f"{name} classified as {type(error).__name__}"
 
     def test_r41_the_bedrock_tables_do_not_overlap(self) -> None:
         """Tables like these rot by accumulating a code in two of them; the

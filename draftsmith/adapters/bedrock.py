@@ -34,7 +34,7 @@ from typing import Any
 from draftsmith.adapters import (
     ProviderUnavailableError,
     adapter_message,
-    safe_class_name,
+    safe_label,
     sdk_installed,
 )
 from draftsmith.llm.client import (
@@ -292,33 +292,46 @@ def classify_failure(
     Takes only plain values so it is testable without botocore. ``error_code``
     selects one of this module's own summaries and is **never** echoed (R42).
 
+    **Where sanitization happens (BUG-10, S32).** ``exception_name`` is used
+    two different ways, and only one of them is a leak vector. *Matching* it
+    against this module's own frozensets cannot echo anything — set membership
+    returns a bool. *Interpolating* it into a message can, so the name is passed
+    through :func:`~draftsmith.adapters.safe_label` on the way into
+    :func:`~draftsmith.adapters.adapter_message` and nowhere else. Doing it here
+    rather than relying on the caller is the point: this function is public and
+    it is the one that builds the message, so the R42 guarantee is a property of
+    *it*, not of the current call graph.
+
+    Sanitizing *before* matching would be a bug in the other direction: botocore
+    has exception classes without the conventional suffix (``ProfileNotFound``),
+    so a name-level guard applied too early collapses them to the fallback label
+    and silently reclassifies a dead credential problem as a retryable transport
+    failure.
+
     Order matters: identity problems first (retrying cannot help), then
     throttling and server-side failures (retrying can), then any other 4xx as a
     rejected request. Anything unrecognized is treated as transport, which is
     retryable — the honest default when the adapter does not know what happened.
     """
+    label = safe_label(exception_name)
     if (
         exception_name in AUTH_EXCEPTION_NAMES
         or (error_code is not None and error_code in AUTH_ERROR_CODES)
         or status_code in (401, 403)
     ):
-        return LLMAuthError(adapter_message(exception_name, AUTH_SUMMARY, status=status_code))
+        return LLMAuthError(adapter_message(label, AUTH_SUMMARY, status=status_code))
     if exception_name in CONFIG_EXCEPTION_NAMES:
-        return LLMAuthError(adapter_message(exception_name, NO_REGION_SUMMARY))
+        return LLMAuthError(adapter_message(label, NO_REGION_SUMMARY))
     if (
         exception_name in TRANSPORT_EXCEPTION_NAMES
         or (error_code is not None and error_code in TRANSPORT_ERROR_CODES)
         or status_code == 429
         or (status_code is not None and status_code >= 500)
     ):
-        return LLMTransportError(
-            adapter_message(exception_name, THROTTLED_SUMMARY, status=status_code)
-        )
+        return LLMTransportError(adapter_message(label, THROTTLED_SUMMARY, status=status_code))
     if status_code is not None and 400 <= status_code < 500:
-        return LLMResponseError(
-            adapter_message(exception_name, REJECTED_SUMMARY, status=status_code)
-        )
-    return LLMTransportError(adapter_message(exception_name, FAILED_SUMMARY, status=status_code))
+        return LLMResponseError(adapter_message(label, REJECTED_SUMMARY, status=status_code))
+    return LLMTransportError(adapter_message(label, FAILED_SUMMARY, status=status_code))
 
 
 def failure_shape(exc: BaseException) -> tuple[str, str | None, int | None]:
@@ -327,8 +340,14 @@ def failure_shape(exc: BaseException) -> tuple[str, str | None, int | None]:
     Duck-typed on ``exc.response``, the mapping every ``botocore.ClientError``
     carries, so no botocore import is needed here or in the tests. Values that
     are not the expected type are dropped rather than coerced.
+
+    The class name is returned *raw*: this is a shape reader, and its only
+    consumer classifies on the name before :func:`classify_failure` sanitizes it
+    into a message label (BUG-10). Sanitizing here as well would hide
+    ``ProfileNotFound`` from classification; sanitizing *only* here would leave
+    the public :func:`classify_failure` unguarded.
     """
-    name = safe_class_name(exc)
+    name = type(exc).__name__
     response = getattr(exc, "response", None)
     if not isinstance(response, Mapping):
         return name, None, None
