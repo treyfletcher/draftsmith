@@ -94,7 +94,7 @@ spec, PR description, test report, review — preserved in `docs/`.
 
 ## What the process caught
 
-Nineteen real defects were found and fixed before anything reached `main`.
+Twenty real defects were found and fixed before anything reached `main`.
 None were found by running the app; all came from a gate.
 
 | Found by | Defect | Why it matters |
@@ -117,6 +117,7 @@ None were found by running the app; all came from a gate.
 | Reviewer (5) | Tightening that guard silently demoted `ProfileNotFound` to a retryable transport error | The name is both matched against our tables and printed; sanitizing before the match broke classification for every botocore class without an `Error` suffix |
 | Reviewer (5) | The R18 live replay graded every run against a call log nothing wrote to | Its assertion could never pass, and nothing noticed because the test skips unless you hold credentials |
 | Reviewer (5) | The same replay graded a real model against the fixture script's quirks | A provider that answered correctly first time would have been failed for not needing a repair |
+| Reviewer (5) | The class-name guard still passed an AWS access key id with `Error` appended, into a rendered 502 | The suffix test was a necessary condition mistaken for a sufficient one; found by probing the surface a user sees, not the exception |
 | Reviewer (5) | This case study's own numbers and three of its attributions were wrong | The document invites verification; see below |
 
 Plus one ruling rather than a bug: overlapping requests on a single session could
@@ -172,9 +173,9 @@ figure below is reproducible from that commit, and the test suite asserts the
 two that drift.
 
 ~5,650 lines of Python plus ~950 lines of prompts, pricing data and frontend,
-guarded by ~15,200 lines of tests: **2,440 tests, running offline and
+guarded by ~15,400 lines of tests: **2,460 tests, running offline and
 credential-free in under 30 seconds**, covering all 15 acceptance criteria. 76
-commits across 5 increments and 5 PRs. Strict mypy and ruff clean throughout. 19
+commits across 5 increments and 5 PRs. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the last of them, and the last two
 `xfail` markers, closed in this increment's review.
 

@@ -50,18 +50,36 @@ MAX_ADAPTER_MESSAGE_CHARS = 200
 FALLBACK_LABEL = "ProviderError"
 
 #: An *exception class name* and nothing else: CamelCase, no underscores, no
-#: punctuation, short, and ending in the suffix every exception class in
-#: botocore, the Anthropic SDK and the standard library uses.
+#: punctuation, short, ending in the suffix every exception class in botocore,
+#: the Anthropic SDK and the standard library uses, and carrying no long run of
+#: uniform-case characters.
 #:
-#: Requiring the suffix rather than merely "is an identifier" is what makes the
-#: docstring's claim true (BUG-9): an AWS access key id is 20 uppercase
-#: alphanumerics — a perfectly valid identifier — and a session-token fragment
-#: is mixed-case alphanumerics, so an identifier test admits exactly the shapes
-#: AWS credentials take. A credential does not end in ``Error``/``Exception``.
-#: The cost is that an SDK exception named without the conventional suffix
-#: renders as :data:`FALLBACK_LABEL`, which is a safe degradation and matches
-#: the trade A-k2 already makes elsewhere.
-_CLASS_NAME = re.compile(r"[A-Z][A-Za-z0-9]{0,32}(?:Error|Exception)\Z")
+#: Two independent conditions, because BUG-9 showed that either one alone is
+#: defeated:
+#:
+#: 1. **The suffix.** "Is an identifier" admits exactly the shapes AWS
+#:    credentials take — an access key id is 20 uppercase alphanumerics, a
+#:    perfectly valid identifier — and a credential does not end in
+#:    ``Error``/``Exception``.
+#: 2. **No run of 8+ uppercase-or-digit characters.** The suffix on its own is
+#:    defeated by appending it: ``AKIAIOSFODNN7EXAMPLEError`` satisfies
+#:    condition 1, and an end-to-end probe found it rendered verbatim into a
+#:    502 body. Credentials are long uniform-case runs; CamelCase class names
+#:    are not. The longest run in any real exception name checked — 60 of them
+#:    across botocore, the Anthropic SDK and the standard library,
+#:    ``SSLEOFError`` and ``HTTPClientError`` included — is six.
+#:
+#: What still passes is a short mixed-case token, which no credential format
+#: produces at a length that would still be a secret. This is defence in depth
+#: rather than the primary control: botocore builds its modeled error classes
+#: from a bundled service model and falls back to plain ``ClientError`` for an
+#: unmodeled code, so a provider *response* cannot choose this string.
+#:
+#: The cost is that an SDK exception named without the conventional suffix, or
+#: with a seven-letter acronym, renders as :data:`FALLBACK_LABEL` — a safe
+#: degradation, and the same trade A-k2 makes elsewhere. The lookahead is
+#: bounded and linear; there is no backtracking blowup here.
+_CLASS_NAME = re.compile(r"(?![A-Za-z0-9]*[A-Z0-9]{8})[A-Z][A-Za-z0-9]{0,32}(?:Error|Exception)\Z")
 
 
 class ProviderUnavailableError(RuntimeError):
@@ -104,8 +122,9 @@ def safe_class_name(exc: BaseException) -> str:
     body), so this is code-derived text. The pattern is belt and braces: it
     bounds the length, rejects every character class a key, a header or a
     payload fragment would need, and — because credentials are identifiers too
-    (BUG-9) — requires the ``Error``/``Exception`` suffix that distinguishes an
-    exception class name from an arbitrary token.
+    (BUG-9) — requires both the ``Error``/``Exception`` suffix and the absence
+    of the long uniform-case runs credentials are made of. See
+    :data:`_CLASS_NAME` for why neither condition suffices alone.
     """
     return safe_label(type(exc).__name__)
 

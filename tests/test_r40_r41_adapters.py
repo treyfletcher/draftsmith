@@ -18,7 +18,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -898,6 +898,45 @@ class TestSharedHelpers:
     def test_safe_class_name_accepts_class_names(self, name: str, expected: str) -> None:
         assert safe_class_name(type(name, (Exception,), {})()) == expected
 
+    #: Real exception class names from botocore, the Anthropic SDK and the
+    #: standard library. The guard is a heuristic on shape, so the only honest
+    #: way to tune it is against the names it must not eat.
+    REAL_SDK_EXCEPTION_NAMES: ClassVar[tuple[str, ...]] = (
+        "ClientError", "ValidationException", "ThrottlingException",
+        "AccessDeniedException", "NoCredentialsError", "PartialCredentialsError",
+        "CredentialRetrievalError", "SSOTokenLoadError", "TokenRetrievalError",
+        "UnauthorizedSSOTokenError", "EndpointConnectionError", "ConnectTimeoutError",
+        "ReadTimeoutError", "ConnectionClosedError", "HTTPClientError",
+        "IncompleteReadError", "SSLError", "ProxyConnectionError",
+        "ResponseStreamingError", "EndpointResolutionError", "InvalidRegionError",
+        "NoRegionError", "ParamValidationError", "WaiterError", "UnknownServiceError",
+        "DataNotFoundError", "S3UploadFailedError", "AuthenticationError",
+        "PermissionDeniedError", "RateLimitError", "InternalServerError",
+        "APIConnectionError", "APITimeoutError", "APIConnectionTimeoutError",
+        "APIResponseValidationError", "APIStatusError", "BadRequestError",
+        "NotFoundError", "ConflictError", "UnprocessableEntityError",
+        "ModelNotReadyException", "ServiceQuotaExceededException",
+        "UnrecognizedClientException", "ExpiredTokenException",
+        "InvalidSignatureException", "ModelTimeoutException", "TypeError",
+        "ValueError", "RuntimeError", "OSError", "RecursionError",
+        "JSONDecodeError", "SSLEOFError", "SSLCertVerificationError",
+        "SSLZeroReturnError", "ZeroDivisionError", "UnicodeDecodeError",
+        "NotImplementedError", "KeyError", "IndexError",
+    )
+
+    def test_safe_class_name_keeps_every_real_sdk_exception_name(self) -> None:
+        """Tightening the guard must not start eating legitimate names.
+
+        `SSLEOFError` (a six-character uppercase run) and `HTTPClientError` are
+        the ones that bound how strict the run limit can be.
+        """
+        eaten = [
+            name
+            for name in self.REAL_SDK_EXCEPTION_NAMES
+            if safe_class_name(type(name, (Exception,), {})()) != name
+        ]
+        assert eaten == [], f"the guard rejected real exception names: {eaten}"
+
     @pytest.mark.parametrize(
         "name",
         [
@@ -919,6 +958,14 @@ class TestSharedHelpers:
             "wJalrXUtnFEMIError",
             "sk_ant_api03Error",
             "eyJhbGciOiJIUzIException",
+            # Appending the suffix to credential material defeats the suffix
+            # test on its own; the run bound is what stops these. The first
+            # reached a rendered 502 in an end-to-end probe.
+            "AKIAIOSFODNN7EXAMPLEError",
+            "ASIAY34FZKBOKMUTVA7QError",
+            "IOSFODNN7EXAMPLEException",
+            "A1B2C3D4E5Error",
+            "AAAAAAAAError",
         ],
     )
     def test_safe_class_name_rejects_anything_else(self, name: str) -> None:

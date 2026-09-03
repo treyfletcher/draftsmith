@@ -629,3 +629,65 @@ class TestNoTracebackChainAK1:
             builder()
         assert excinfo.value.__cause__ is None
         assert excinfo.value.__context__ is None
+
+
+class TestSecretsThroughTheRenderedResponse:
+    """R42 at the surface a user actually sees: a rendered 502 body.
+
+    Everything above asserts the property on the raised exception. This drives
+    a poisoned provider failure through the real adapter, the engine and the
+    HTTP layer and reads the JSON that comes out — which is what S25 said the
+    web layer's own handling does *not* guarantee the content of.
+
+    It is also where an end-to-end probe found a live leak that every
+    exception-level test missed: a class name of `AKIAIOSFODNN7EXAMPLE` plus the
+    `Error` suffix satisfied the post-BUG-9 guard and was rendered verbatim into
+    the body. The suffix is a necessary condition, not a sufficient one.
+    """
+
+    @staticmethod
+    def poisoned(class_name: str) -> Exception:
+        exc = type(class_name, (Exception,), {})("\n".join(SECRETS.values()))
+        exc.response = {  # type: ignore[attr-defined]
+            "Error": {"Code": SECRETS["anthropic_key"]},
+            "ResponseMetadata": {"HTTPStatusCode": 500},
+        }
+        exc.status_code = 500  # type: ignore[attr-defined]
+        return exc
+
+    @pytest.mark.parametrize(
+        "class_name",
+        [
+            "AKIAIOSFODNN7EXAMPLEError",
+            "AKIAIOSFODNN7EXAMPLEException",
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMIbPxRfiCYEXAMPLEKEYError",
+            "FwoGZXIvYXdzEBYaDEXAMPLESESSIONTOKENError",
+            "Authorization: Bearer eyJ.a.b",
+            "Two\nLinesError",
+        ],
+    )
+    @pytest.mark.parametrize("provider", ["bedrock", "anthropic"])
+    def test_r42_no_secret_reaches_a_rendered_502(self, provider: str, class_name: str) -> None:
+        from fastapi.testclient import TestClient
+
+        from draftsmith.web.app import create_app
+        from draftsmith.web.store import InMemorySessionStore
+
+        exc = self.poisoned(class_name)
+        client: Any
+        if provider == "bedrock":
+            client = bedrock_adapter.BedrockClient("m", runtime=StubRuntime(error=exc))
+        else:
+            client = anthropic_adapter.AnthropicClient("m", messages_api=StubMessagesApi(error=exc))
+
+        with TestClient(create_app(client, InMemorySessionStore())) as http:
+            response = http.post("/api/sessions")
+
+        assert response.status_code == 502
+        body = response.text
+        assert "\n" not in response.json()["error"]["message"]
+        for key, secret in SECRETS.items():
+            for fragment in [secret, *secret.split("\n")]:
+                assert fragment not in body, f"{key} reached the rendered body"
+        assert class_name not in body or class_name == "Two\nLinesError"
