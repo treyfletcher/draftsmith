@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from draftsmith.llm.client import LLMClient
+
 from .harness import (
     LIVE_EVALS_ENV,
     PROVIDER_CREDENTIAL_VARS,
@@ -31,11 +33,24 @@ from .harness import (
     live_client_or_skip_reason,
     live_evals_enabled,
     live_skip_reason,
+    provider_independent_failures,
     run_scenario_live,
     structural_failures,
 )
 
 REPO = Path(__file__).parent.parent.parent
+
+
+def demo_client() -> LLMClient:
+    """The no-credentials `DemoLLMClient`, imported lazily.
+
+    Inside a function, matching `harness.live_client`: the eval package keeps
+    no module-level dependency on `web`, so importing the harness never pulls
+    in FastAPI or an adapter.
+    """
+    from draftsmith.web.provider import DemoLLMClient
+
+    return DemoLLMClient()
 CREDENTIALS = ("ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_PROFILE")
 
 
@@ -61,7 +76,56 @@ def test_r18_live_replay_of_every_scenario(scenario: str) -> None:
         pytest.skip(reason)
     assert client is not None
     run = run_scenario_live(scenario, client)
-    assert structural_failures(run) == []
+    assert provider_independent_failures(run) == []
+
+
+@pytest.mark.parametrize("scenario", SCENARIO_NAMES)
+def test_r18_the_live_replay_path_runs_offline_against_a_stand_in(scenario: str) -> None:
+    """`run_scenario_live` itself, executed in an ordinary run (S33).
+
+    Everything above this line tests the *gate*. The replay it guards had never
+    executed at all: its only caller skips unless someone has credentials, so
+    the function, its grading call and its `EvalRun` wiring were unverified
+    code that would first run on the day someone opened the gate — and, until
+    this increment's review, would have failed unconditionally when they did,
+    because the run was graded against a call log nothing wrote to.
+
+    `DemoLLMClient` is not the scripted `FixtureLLMClient`: it is a real
+    `LLMClient` the engine drives turn by turn, exactly as an adapter would be.
+    So this exercises the whole live path except the socket, offline, on every
+    CI run. Graded with `provider_independent_failures` — the same grade a live
+    run gets — which is also what pins that the two stay in step.
+    """
+    run = run_scenario_live(scenario, demo_client())
+    assert provider_independent_failures(run) == []
+    assert run.tool_sequence, "the live path recorded no calls"
+    assert [t for t in run.tool_sequence if t != "interview_turn"] == [
+        "candidate_set",
+        "selection",
+        "final_design",
+    ]
+
+
+def test_r18_the_live_grade_is_not_the_scripted_grade() -> None:
+    """The two grades differ exactly where a real model may legitimately differ.
+
+    A live replay must not be failed for answering well: `expects_repair` wants
+    an invalid payload once, and `expects_forced_complete` wants the R11 cap
+    hit after eight turns. Both are properties of the fixture script. This pins
+    that the scripted grade still enforces them and the live grade does not —
+    the distinction the live assertion depends on.
+    """
+    from .harness import load_scenario
+
+    scripted = [name for name in SCENARIO_NAMES if load_scenario(name).expects_repair]
+    forced = [name for name in SCENARIO_NAMES if load_scenario(name).expects_forced_complete]
+    assert scripted and forced, "the scenario set no longer covers both cases"
+    for name in scripted + forced:
+        run = run_scenario_live(name, demo_client())
+        assert provider_independent_failures(run) == []
+        assert structural_failures(run) != [], (
+            f"{name}: the scripted grade must still demand what the script produces"
+        )
 
 
 def test_r18_the_live_replay_is_marked_and_parametrized_over_every_scenario() -> None:

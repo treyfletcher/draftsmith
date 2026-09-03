@@ -912,6 +912,13 @@ class TestSharedHelpers:
             "_Private",
             "A1_b2",
             "AKIAIOSFODNN7EXAMPLE",
+            # A class name is CamelCase, so it starts uppercase. Without this
+            # the first character class can be widened to [A-Za-z] and every
+            # other test still passes, which admits lowercase-initial secret
+            # material that happens to end in the suffix.
+            "wJalrXUtnFEMIError",
+            "sk_ant_api03Error",
+            "eyJhbGciOiJIUzIException",
         ],
     )
     def test_safe_class_name_rejects_anything_else(self, name: str) -> None:

@@ -21,7 +21,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,7 +38,7 @@ from draftsmith.core.models import (
     WellArchitectedReview,
 )
 from draftsmith.deliverables.cost import SnapshotSource, estimate
-from draftsmith.llm.client import LLMClient, LLMError, LLMResponse
+from draftsmith.llm.client import LLMClient, LLMError, LLMRequest, LLMResponse
 from draftsmith.llm.fixture import FixtureLLMClient, tool_response
 from draftsmith.pricing.snapshot import SnapshotPricingSource
 from draftsmith.stages.provider import DefaultStageProvider
@@ -142,13 +142,45 @@ class TraceEvent:
     llm_calls_so_far: int
 
 
+class CallLog(Protocol):
+    """The one thing :class:`EvalRun` needs of a client: what it was asked.
+
+    A protocol rather than :class:`FixtureLLMClient` because a live replay
+    drives a *real* adapter, and the grading checks read the call log. Typing
+    this field as the fixture client is what let a live run be graded against
+    an empty log — see :class:`_RecordingClient`.
+    """
+
+    calls: list[LLMRequest]
+
+
+class _RecordingClient:
+    """Any :class:`LLMClient`, plus the call log the structural checks read.
+
+    ``run_scenario_live`` originally handed :class:`EvalRun` a fresh, undriven
+    ``FixtureLLMClient`` "for its call log shape", so ``tool_sequence`` was
+    always empty and ``check_stage_sequence`` reported ``tool tail []`` and
+    ``0 interview calls`` for every live run. The assertion those runs make —
+    ``structural_failures(run) == []`` — could therefore never pass. Recording
+    the real client's requests is what makes the grading mean anything.
+    """
+
+    def __init__(self, inner: LLMClient) -> None:
+        self._inner = inner
+        self.calls: list[LLMRequest] = []
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        self.calls.append(request)
+        return self._inner.complete(request)
+
+
 @dataclass
 class EvalRun:
     """Everything a structural assertion might want after a scenario ran."""
 
     scenario: Scenario
     session: Session
-    client: FixtureLLMClient
+    client: CallLog
     vocabulary: DesignVocabulary
     trace: list[TraceEvent] = field(default_factory=list)
 
@@ -224,8 +256,15 @@ def run_scenario(
 # --- Structural checks (R17) -----------------------------------------------------
 
 
-def check_stage_sequence(run: EvalRun) -> list[str]:
-    """INTERVIEW -> SELECTION -> COMPLETE traversed, with the pinned tool order."""
+def check_stage_sequence(run: EvalRun, expect_repair: bool | None = None) -> list[str]:
+    """INTERVIEW -> SELECTION -> COMPLETE traversed, with the pinned tool order.
+
+    ``expect_repair`` defaults to the scenario's own ``expects_repair`` flag.
+    A live replay passes ``False``: needing a repair is a property of the
+    scripted payloads, and a real model that gets the payload right first time
+    must not be graded as a failure (R18).
+    """
+    repair = run.scenario.expects_repair if expect_repair is None else expect_repair
     failures: list[str] = []
     if run.stage_sequence != [StageId.INTERVIEW, StageId.SELECTION, StageId.COMPLETE]:
         failures.append(f"stage sequence {[s.value for s in run.stage_sequence]}")
@@ -233,7 +272,7 @@ def check_stage_sequence(run: EvalRun) -> list[str]:
     interview_calls = len([t for t in tools if t == "interview_turn"])
     tail = [t for t in tools if t != "interview_turn"]
     expected_tail = ["candidate_set", "selection", "final_design"]
-    if run.scenario.expects_repair:
+    if repair:
         # The pinned order with exactly one stage repeated immediately (the R4
         # repair is a second call to the same stage): dropping one adjacent
         # duplicate must yield the expected tail. A set comparison here would
@@ -310,17 +349,52 @@ def check_forced_complete(run: EvalRun) -> list[str]:
 
 
 def structural_failures(run: EvalRun, source: SnapshotSource | None = None) -> list[str]:
-    """Every R17 structural check in one call; empty means the scenario passed."""
+    """Every R17 structural check in one call; empty means the scenario passed.
+
+    The offline grade: it holds the run to the scripted scenario's own
+    expectations as well. :func:`provider_independent_failures` is the subset a
+    live replay can fairly be graded on.
+    """
+    failures = provider_independent_failures(run, source, expect_repair=None)
+    if run.scenario.expects_forced_complete:
+        failures += check_forced_complete(run)
+    return failures
+
+
+def provider_independent_failures(
+    run: EvalRun,
+    source: SnapshotSource | None = None,
+    *,
+    expect_repair: bool | None = False,
+) -> list[str]:
+    """The R17 checks that hold for *any* competent model, not just the script.
+
+    :func:`structural_failures` is the offline grade, and it is stricter in one
+    way that only makes sense against a script: ``expects_forced_complete``
+    demands the R11 cap was hit after exactly eight turns, and
+    ``expects_repair`` (inside :func:`check_stage_sequence`) demands the model
+    returned an invalid payload once. Both are properties the *fixture* was
+    written to produce. A real provider that answers well on the first attempt,
+    or that finishes the interview in four turns, is behaving correctly and
+    would fail them — so a live replay grades on this subset instead (R18).
+
+    What is still asserted is everything a live run can honestly be held to:
+    the stage sequence, the pinned tool order, the interview-call bounds, the
+    candidate count, the closed component-kind union, a region the snapshot
+    knows, all five pillars, and every component either priced or explicitly
+    unpriced.
+
+    ``expect_repair`` is forwarded to :func:`check_stage_sequence`; ``None``
+    means "use the scenario's own flag", which is what the offline grade wants.
+    """
     src = source if source is not None else default_source()
     failures: list[str] = []
-    failures += check_stage_sequence(run)
+    failures += check_stage_sequence(run, expect_repair=expect_repair)
     failures += check_candidate_count(run)
     failures += check_kinds_closed(run)
     failures += check_region_in_snapshot(run, src)
     failures += check_five_pillars(run)
     failures += check_every_component_priced_or_unpriced(run, src)
-    if run.scenario.expects_forced_complete:
-        failures += check_forced_complete(run)
     return failures
 
 
@@ -419,8 +493,8 @@ def run_scenario_live(
         scenario = load_scenario(scenario)
     src = source if source is not None else default_source()
     vocabulary = vocabulary_from_source(src)
-    recorder = FixtureLLMClient()  # only used for its call log shape; not driven
-    engine = Engine(client, DefaultStageProvider(vocabulary))
+    recorder = _RecordingClient(client)
+    engine = Engine(recorder, DefaultStageProvider(vocabulary))
     run = EvalRun(scenario=scenario, session=Session(session_id=scenario.session_id),
                   client=recorder, vocabulary=vocabulary)
     answers = list(user_answers) if user_answers is not None else [
