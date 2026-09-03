@@ -1,17 +1,16 @@
 """Guards against the suite quietly testing less than it appears to.
 
-`tests/test_r27_r30_terraform.py` gates its whole module on
-``pytest.importorskip("hcl2")``. ``python-hcl2`` is deliberately absent from
-``pyproject.toml``'s ``dev`` extra (A-h9), and CI installs only ``.[dev]`` — so
-in CI that module collects **zero** tests and reports a single anonymous
-"SKIPPED [1]" line, which ``-q`` does not even print. 148 tests, including
-every R27-R30 assertion and the R29 HCL-containment property, vanish from the
-run with no signal in the totals.
+`tests/test_r27_r30_terraform.py` used to gate its whole module on
+``pytest.importorskip("hcl2")`` while ``python-hcl2`` was absent from the
+``dev`` extra CI installs — so in CI that module collected **zero** tests and
+reported one anonymous "SKIPPED [1]" line, which ``-q`` does not even print.
+148 tests, including the R29 HCL-containment property, vanished from the run
+with no signal in the totals, and the run still went green (S24).
 
-Nothing here changes that policy: the fix is a one-line dev extra, raised as
-S24 for the pm-planner. What these tests do is make the loss *loud* — a skip
-whose reason names the file and the count, and a canary that fails outright
-when the module is collectable but collects nothing.
+Fixed in review at the root: ``python-hcl2`` is a declared ``dev`` dependency
+and the module imports it outright, so a missing parser is now a loud
+collection error. These tests keep the failure mode from coming back — the
+suite must not silently shrink again, whatever the next optional import is.
 """
 
 from __future__ import annotations
@@ -26,7 +25,19 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 #: Modules whose whole content hides behind an optional third-party import.
-GATED_MODULES = {"tests/test_r27_r30_terraform.py": "hcl2"}
+#: Empty by design: a module-level gate is what made S24 possible. Adding an
+#: entry here is a deliberate, reviewed decision, and the canary below then
+#: covers it.
+GATED_MODULES: dict[str, str] = {}
+
+#: Suites that must always contribute tests, with the floor they may not fall
+#: below. A dependency that vanishes from the environment now fails loudly here
+#: instead of quietly subtracting from the totals.
+REQUIRED_SUITES = {
+    "tests/test_r27_r30_terraform.py": 100,
+    "tests/test_r31_bundle.py": 20,
+    "tests/test_r26_escaping.py": 100,
+}
 
 
 def count_test_functions(path: Path) -> int:
@@ -54,48 +65,50 @@ def collected_count(relative: str) -> int:
     return 0
 
 
-@pytest.mark.parametrize(("relative", "requirement"), sorted(GATED_MODULES.items()))
-def test_a_module_gated_on_an_optional_import_is_actually_running(
-    relative: str, requirement: str
-) -> None:
-    """The canary. When the optional dependency is present this pins that the
-    module really collects its tests; when it is absent the skip reason says
-    exactly what is being lost, instead of a bare 'SKIPPED [1]'."""
-    path = REPO_ROOT / relative
-    defined = count_test_functions(path)
-    assert defined > 0, relative
-
-    try:
-        __import__(requirement)
-    except ImportError:
-        pytest.skip(
-            f"{requirement} is NOT installed, so ALL of {relative} is skipped: "
-            f"{defined} test functions (148 parametrized cases) are not running. "
-            f"CI installs only '.[dev]', which does not include {requirement} — "
-            f"see S24 in docs/test-reports/feature-ds-i4.md. Fix: "
-            f"pip install {requirement.replace('_', '-')}"
+def test_any_module_gated_on_an_optional_import_is_actually_running() -> None:
+    """If a gate is ever reintroduced deliberately, it must still be running
+    wherever its dependency is installed — and the loss must be visible when it
+    is not. Loops rather than parametrizes so an empty registry (the healthy
+    state) does not surface as a confusing empty-parameter-set skip."""
+    for relative, requirement in sorted(GATED_MODULES.items()):
+        path = REPO_ROOT / relative
+        defined = count_test_functions(path)
+        assert defined > 0, relative
+        try:
+            __import__(requirement)
+        except ImportError:  # pragma: no cover - only when a gate is reintroduced
+            pytest.fail(
+                f"{requirement} is not installed, so ALL of {relative} is skipped: "
+                f"{defined} test functions are not running (S24)"
+            )
+        collected = collected_count(relative)
+        assert collected >= defined, (
+            f"{relative} defines {defined} test functions but pytest collected "
+            f"{collected}: the module is being skipped or failing to import"
         )
 
+
+@pytest.mark.parametrize(("relative", "floor"), sorted(REQUIRED_SUITES.items()))
+def test_a_required_suite_actually_collects_its_tests(relative: str, floor: int) -> None:
+    """S24's regression guard: these suites must never collect zero (or near
+    zero) because an import went missing. No skip branch — that was the bug."""
     collected = collected_count(relative)
-    assert collected >= defined, (
-        f"{relative} defines {defined} test functions but pytest collected "
-        f"{collected}: the module is being skipped or failing to import even "
-        f"though {requirement} is available"
+    assert collected >= floor, (
+        f"{relative} collected {collected} tests, below its floor of {floor}: "
+        f"a dependency is missing or the module is being skipped, and the run "
+        f"would otherwise report green while testing less (S24)"
     )
 
 
-def test_the_terraform_suite_is_not_empty_in_this_run() -> None:
-    """A second, cheaper canary for the same failure mode, phrased as a fact
-    about this run rather than a subprocess collection."""
-    hcl2 = pytest.importorskip(
-        "hcl2",
-        reason=(
-            "python-hcl2 absent: the 148 R27-R30 Terraform tests are NOT running "
-            "in this session (S24)"
-        ),
-    )
-    assert hcl2 is not None
-    assert collected_count("tests/test_r27_r30_terraform.py") > 100
+def test_the_hcl_parser_is_a_declared_dependency_not_an_optional_one() -> None:
+    """The root-cause fix, pinned: CI installs `.[dev]`, so the parser that the
+    R29 containment tests need must be declared there."""
+    import tomllib
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev = pyproject["project"]["optional-dependencies"]["dev"]
+    assert any(spec.replace("_", "-").startswith("python-hcl2") for spec in dev), dev
+    __import__("hcl2")  # importable in any environment that installed `.[dev]`
 
 
 def test_no_other_test_module_hides_behind_an_optional_import() -> None:
