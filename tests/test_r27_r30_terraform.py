@@ -648,31 +648,41 @@ class TestCountMetaArgument:
         assert self.blocks_using_count_index_without_count(main_tf) == []
 
     @pytest.mark.parametrize("kind", COUNTED_KINDS)
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-6 (see docs/test-reports/feature-ds-i3.md): with the default "
-        "count=1 the template omits the `count` meta-argument but still emits "
-        "`count.index`, which terraform rejects with 'Reference to \"count\" in "
-        "non-counted context' — so `terraform validate` fails on any single-instance "
-        "design, contrary to R30",
-    )
     def test_r30_count_of_one_does_not_reference_count_index(self, kind: str) -> None:
+        """BUG-6 (fixed): count is emitted for every count, so count.index is
+        always valid — terraform validate rejects it otherwise."""
         main_tf = render_main_tf(design([component(kind, count=1)]))
         assert self.blocks_using_count_index_without_count(main_tf) == []
+        assert re.search(r"count\s+= 1", main_tf)
 
-    def test_r30_eval_fixtures_do_not_exercise_the_count_one_path(self) -> None:
-        """Documents why CI's validate job would not catch BUG-6: no committed
-        eval scenario renders a count=1 EC2/EBS/NAT component."""
-        from tests.evals.harness import SCENARIO_NAMES, default_source, run_scenario
+    @pytest.mark.parametrize("kind", COUNTED_KINDS)
+    @pytest.mark.parametrize("count", [1, 2, 7])
+    def test_r30_count_and_count_index_always_travel_together(
+        self, kind: str, count: int
+    ) -> None:
+        """The invariant, swept: any block using count.index declares count."""
+        main_tf = render_main_tf(design([component(kind, count=count)]))
+        assert self.blocks_using_count_index_without_count(main_tf) == []
+        assert re.search(rf"count\s+= {count}", main_tf)
 
-        source = default_source()
-        seen_single = False
-        for name in SCENARIO_NAMES:
-            run = run_scenario(name, source)
-            for comp in run.design.components:
-                if comp.kind.value in self.COUNTED_KINDS and getattr(comp, "count", 1) == 1:
-                    seen_single = True
-        assert not seen_single, (
-            "an eval fixture now covers count=1; BUG-6 would be caught by CI — "
-            "update this test and the report"
-        )
+    def test_r30_ci_fixture_set_exercises_the_count_one_path(self) -> None:
+        """The CI validate job is only as good as the skeletons it renders
+        (S19). BUG-6 was invisible to it because every eval scenario used
+        count=2; render_skeletons now also emits a coverage design, so a
+        regression of this class fails the job."""
+        from tests.evals.render_skeletons import coverage_design
+
+        singles = [
+            c
+            for c in coverage_design().components
+            if c.kind.value in self.COUNTED_KINDS and getattr(c, "count", 1) == 1
+        ]
+        assert {c.kind.value for c in singles} == set(self.COUNTED_KINDS)
+
+    def test_r30_ci_fixture_set_covers_every_component_kind(self) -> None:
+        """Every kind reaches terraform validate, not just the ones the four
+        narrative scenarios happen to use."""
+        from draftsmith.core.models import ComponentKind
+        from tests.evals.render_skeletons import coverage_design
+
+        assert {c.kind for c in coverage_design().components} == set(ComponentKind)

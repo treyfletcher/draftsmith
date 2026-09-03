@@ -176,6 +176,13 @@ def quoted(value: str) -> str:
 #: A template renders one component into HCL lines, given its R28 identifier.
 TemplateFn = Callable[[ArchitectureComponent, str], list[str]]
 
+# Invariant (BUG-6): a template that references ``count.index`` MUST also emit
+# the ``count`` meta-argument, for every count including the model default of 1
+# — Terraform rejects ``count.index`` in a non-counted block ("Reference to
+# 'count' in non-counted context"), which would make the skeleton invalid for
+# an ordinary single-instance design. ``count`` is emitted unconditionally so
+# the two always travel together and the rendered shape is uniform.
+
 
 def _resource(kind: str, identifier: str, pairs: Sequence[tuple[str, str]]) -> list[str]:
     return block(f'resource "{kind}" {quoted(identifier)}', assignments(pairs))
@@ -188,8 +195,7 @@ def _ec2_instance(component: ArchitectureComponent, identifier: str) -> list[str
         ("instance_type", quoted(component.instance_type)),
         ("subnet_id", "element(var.subnet_ids, count.index)"),
     ]
-    if component.count > 1:
-        pairs.insert(0, ("count", str(component.count)))
+    pairs.insert(0, ("count", str(component.count)))
     return _resource("aws_instance", identifier, pairs)
 
 
@@ -200,8 +206,7 @@ def _ebs_volume(component: ArchitectureComponent, identifier: str) -> list[str]:
         ("size", str(component.size_gb)),
         ("type", quoted(component.volume_type)),
     ]
-    if component.count > 1:
-        pairs.insert(0, ("count", str(component.count)))
+    pairs.insert(0, ("count", str(component.count)))
     return _resource("aws_ebs_volume", identifier, pairs)
 
 
@@ -228,8 +233,7 @@ def _nat_gateway(component: ArchitectureComponent, identifier: str) -> list[str]
         ("allocation_id", "element(var.nat_eip_allocation_ids, count.index)"),
         ("subnet_id", "element(var.public_subnet_ids, count.index)"),
     ]
-    if component.count > 1:
-        pairs.insert(0, ("count", str(component.count)))
+    pairs.insert(0, ("count", str(component.count)))
     return _resource("aws_nat_gateway", identifier, pairs)
 
 
