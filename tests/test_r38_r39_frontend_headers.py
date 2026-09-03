@@ -83,8 +83,9 @@ class TestNoUnsafeSinksR38:
 
     @pytest.mark.parametrize("sink", FORBIDDEN_SINKS)
     def test_r38_no_forbidden_sink_appears_anywhere_in_static(self, sink: str) -> None:
-        """Comments included: the grep is the enforcement, so a comment that
-        mentions a sink would quietly disarm it."""
+        """AC15's first clause. Comments included: the grep is the
+        enforcement, so a comment that mentions a sink would quietly disarm
+        it."""
         for path in static_files():
             text = path.read_text(encoding="utf-8")
             assert sink not in text, f"{path.name} contains {sink!r}"

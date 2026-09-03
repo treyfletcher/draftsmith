@@ -407,6 +407,9 @@ class TestStoreTtlR33:
 
 
 class TestStoreCapR33:
+    """AC11's second clause; its first (ttl_seconds=0 purges to a 404) is in
+    the TTL class above."""
+
     def test_r33_cap_refuses_a_new_session_with_session_limit_error(self) -> None:
         store = InMemorySessionStore(max_sessions=2)
         store.put(a_session("a"))

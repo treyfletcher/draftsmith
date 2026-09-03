@@ -347,6 +347,27 @@ class TestCaseStudyClaims:
         assert "count.index" in text
         assert "count.index" in reports
 
+    def test_t14_every_acceptance_criterion_is_cited_by_a_test(self, text: str) -> None:
+        """"Covering all 15 acceptance criteria" is a claim, so it is checked.
+
+        Every AC in the spec must be named somewhere in the suite, which is how
+        a reader traces a criterion to the tests that hold it. Three of them
+        (AC10, AC11, AC15) were covered in substance but cited nowhere, so the
+        claim was true and unverifiable at the same time — the exact failure
+        mode this document's own closing section is about.
+        """
+        spec = SPEC.read_text(encoding="utf-8")
+        criteria = set(re.findall(r"\bAC\d+\b", spec))
+        cited: set[str] = set()
+        for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            # Case-insensitive: the suite's convention cites a criterion both
+            # in prose ("AC10") and in a test name ("test_ac14_...").
+            found = re.findall(r"(?:^|[^A-Za-z0-9])(ac\d+)(?![0-9])", source, re.I)
+            cited.update(name.upper() for name in found)
+        uncited = sorted(criteria - cited, key=lambda name: int(name[2:]))
+        assert not uncited, f"acceptance criteria no test names: {uncited}"
+
     def test_t14_the_acceptance_criteria_count_is_right(self, text: str) -> None:
         spec = SPEC.read_text(encoding="utf-8")
         criteria = re.findall(r"^- (AC\d+)", spec, re.MULTILINE)
