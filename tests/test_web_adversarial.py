@@ -9,6 +9,7 @@ should not.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import urllib.parse
 
@@ -271,45 +272,106 @@ class TestConcurrency:
             assert all(role in {"user", "assistant"} for role in roles)
             assert all(status in {200, 409, 500, 502} for status in statuses), statuses
 
-    def test_the_commit_is_a_read_modify_write_with_no_compare_and_swap(self) -> None:
-        """R37's copy-then-replace has no version check, so two overlapping
-        requests on one session lose an update: the second ``put`` overwrites
-        a session the first request never saw.
-
-        This reproduces the interleaving two threadpool workers can produce
-        under real uvicorn, deterministically and without a socket. The good
-        news the assertions pin: the loser is *lost*, not *merged* — the stored
-        session is always exactly one request's coherent result, never a
-        half-applied blend of two. Raised as S26, not filed as a bug: the spec
-        states no concurrency requirement and v1 is a single-user localhost
-        demo, so this is a decision for the pm-planner rather than a defect.
+    def test_the_raw_commit_without_the_lock_would_lose_an_update(self) -> None:
+        """Why the per-session lock exists (S26). Driving the read-modify-write
+        by hand — the shape the routes had before the review fix — loses an
+        update: the second ``put`` overwrites a session the first never saw.
+        The good news this also pins: the loser is *lost*, not *merged*, so the
+        stored session is always one request's coherent result.
         """
         with app_client() as (http, _, store):
             session_id = http.post("/api/sessions").json()["session_id"]
             engine = http.app.state.context.engine  # type: ignore[attr-defined]
 
-            # Both workers read the same stored session...
             read_a = store.get(session_id)
             read_b = store.get(session_id)
             assert read_a is not None and read_b is not None
             base_turns = len(read_a.transcript)
 
-            # ...each runs the engine on its own deep copy...
             result_a = engine.submit_message(read_a.model_copy(deep=True), "answer-A")
             result_b = engine.submit_message(read_b.model_copy(deep=True), "answer-B")
-
-            # ...and both commit, in whichever order the scheduler picks.
             store.put(result_a)
             store.put(result_b)
 
             stored = store.get(session_id)
             assert stored is not None
             users = [entry.content for entry in stored.transcript if entry.role == "user"]
-            assert users == ["answer-B"], "last writer wins"
-            assert "answer-A" not in stored.model_dump_json(), "the first update is lost"
-            # Never a merge: exactly one new user turn on top of the base.
+            assert users == ["answer-B"], "last writer wins without the lock"
+            assert "answer-A" not in stored.model_dump_json()
             assert len(stored.transcript) == base_turns + 2
-            assert store.get(session_id) is not None
+
+    def test_r37_overlapping_requests_on_one_session_do_not_lose_an_update(self) -> None:
+        """The fix, exercised as a genuine race rather than modelled.
+
+        Two threads run the route's commit cycle against one session with a
+        barrier inside the engine, so without the lock both would read the same
+        stored state and one update would vanish. With it they serialize and
+        both answers survive.
+        """
+        with app_client() as (http, _, store):
+            session_id = http.post("/api/sessions").json()["session_id"]
+            context = http.app.state.context  # type: ignore[attr-defined]
+            real_submit = context.engine.submit_message
+            entered = threading.Barrier(2)
+
+            def racing_submit(session: object, message: str) -> object:
+                # Both threads try to meet here *after* reading. Holding the
+                # lock makes that impossible, so the barrier times out and the
+                # second thread proceeds only once the first has committed.
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    entered.wait(timeout=0.5)
+                return real_submit(session, message)
+
+            context.engine.submit_message = racing_submit
+            errors: list[BaseException] = []
+
+            def worker(message: str) -> None:
+                try:
+                    with context.session_lock(session_id):
+                        stored = context.require_session(session_id)
+                        updated = context.engine.submit_message(
+                            stored.model_copy(deep=True), message
+                        )
+                        context.store.put(updated)
+                except BaseException as exc:  # pragma: no cover - failure path
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=worker, args=(message,))
+                for message in ("answer-A", "answer-B")
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+
+            assert errors == []
+            stored = store.get(session_id)
+            assert stored is not None
+            users = [entry.content for entry in stored.transcript if entry.role == "user"]
+            assert sorted(users) == ["answer-A", "answer-B"], users
+            assert stored.interview_turns == 3
+
+    def test_r37_the_session_lock_is_per_session_not_global(self) -> None:
+        """Two different sessions must never contend."""
+        with app_client() as (http, _, _):
+            first = http.post("/api/sessions").json()["session_id"]
+            second = http.post("/api/sessions").json()["session_id"]
+            context = http.app.state.context  # type: ignore[attr-defined]
+            # A different session's lock is free while the first is held.
+            with context.session_lock(first), context.session_lock(second):
+                pass
+
+    def test_r37_a_dropped_session_does_not_leak_its_lock(self) -> None:
+        """The lock registry is pruned when a create fails, so it cannot grow
+        past the store's cap (R33)."""
+        from draftsmith.llm.client import LLMTransportError
+
+        with app_client(script=[LLMTransportError("boom")]) as (http, _, store):
+            assert http.post("/api/sessions").status_code == 502
+            context = http.app.state.context  # type: ignore[attr-defined]
+            assert len(store) == 0
+            assert context._locks == {}
 
     def test_the_store_itself_is_not_corrupted_by_parallel_mutation(self) -> None:
         """Whatever the routes do above, the store's own bookkeeping must stay

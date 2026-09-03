@@ -19,6 +19,9 @@ prompt template, a raw LLM payload or a traceback (R35, R36).
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
@@ -359,6 +362,34 @@ class ApiContext:
         self.store = store
         self.pricing_source = pricing_source
         self.deliverables = deliverables if deliverables is not None else DeliverableCache()
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+
+    @contextmanager
+    def session_lock(self, session_id: str) -> Iterator[None]:
+        """Serialize one session's read-modify-write commit (R37).
+
+        R37's commit is read -> deep copy -> engine -> ``put``. Starlette runs
+        these ``def`` routes in a threadpool, so two requests for the *same*
+        session genuinely overlap and the second ``put`` overwrites a session
+        the first never saw: an update is silently lost while both callers get
+        200. Holding a per-session lock across the whole cycle turns that into
+        correct serialization; different sessions never contend, and the
+        single-user localhost case (R32) never contends at all.
+
+        The lock registry is pruned when a session is dropped, and is bounded
+        by the store's session cap regardless (R33).
+        """
+        with self._locks_guard:
+            lock = self._locks.setdefault(session_id, threading.Lock())
+        with lock:
+            yield
+
+    def forget_session(self, session_id: str) -> None:
+        """Drop a session's lock and cached bundle once it is gone."""
+        with self._locks_guard:
+            self._locks.pop(session_id, None)
+        self.deliverables.discard(session_id)
 
     def require_session(self, session_id: str) -> Session:
         """The stored session, or 404 ``unknown_session`` (R36).
@@ -397,7 +428,7 @@ def create_router(context: ApiContext) -> APIRouter:
             context.store.put(session)
         except BaseException:
             context.store.delete(session_id)
-            context.deliverables.discard(session_id)
+            context.forget_session(session_id)
             raise
         return context.view(session)
 
@@ -413,10 +444,11 @@ def create_router(context: ApiContext) -> APIRouter:
         Valid only in INTERVIEW; the engine raises ``WrongStageError``
         otherwise, which becomes 409 ``wrong_stage``.
         """
-        stored = context.require_session(session_id)
-        updated = context.engine.submit_message(stored.model_copy(deep=True), body.message)
-        context.store.put(updated)
-        return context.view(updated)
+        with context.session_lock(session_id):
+            stored = context.require_session(session_id)
+            updated = context.engine.submit_message(stored.model_copy(deep=True), body.message)
+            context.store.put(updated)
+            return context.view(updated)
 
     @router.post("/api/sessions/{session_id}/select", response_model=SessionView)
     def post_select(session_id: str, body: SelectRequest) -> SessionView:
@@ -425,12 +457,13 @@ def create_router(context: ApiContext) -> APIRouter:
         An id outside the stored candidate set is rejected before any LLM call
         (409 ``unknown_candidate``).
         """
-        stored = context.require_session(session_id)
-        updated = context.engine.select_candidate(
-            stored.model_copy(deep=True), body.candidate_id
-        )
-        context.store.put(updated)
-        return context.view(updated)
+        with context.session_lock(session_id):
+            stored = context.require_session(session_id)
+            updated = context.engine.select_candidate(
+                stored.model_copy(deep=True), body.candidate_id
+            )
+            context.store.put(updated)
+            return context.view(updated)
 
     @router.post("/api/sessions/{session_id}/deliverables", response_model=SessionView)
     def post_deliverables(session_id: str) -> SessionView:
@@ -439,14 +472,15 @@ def create_router(context: ApiContext) -> APIRouter:
         Idempotent: a repeat call returns the cached bytes, which determinism
         (R31, R46) makes indistinguishable from re-rendering.
         """
-        session = context.require_session(session_id)
-        if session.stage is not StageId.COMPLETE:
-            raise _wrong_stage(StageId.COMPLETE, session.stage)
-        if context.deliverables.get(session_id) is None:
-            bundle = build_bundle(session, context.pricing_source)
-            context.deliverables.prune(context.store)
-            context.deliverables.put(session_id, bundle)
-        return context.view(session)
+        with context.session_lock(session_id):
+            session = context.require_session(session_id)
+            if session.stage is not StageId.COMPLETE:
+                raise _wrong_stage(StageId.COMPLETE, session.stage)
+            if context.deliverables.get(session_id) is None:
+                bundle = build_bundle(session, context.pricing_source)
+                context.deliverables.prune(context.store)
+                context.deliverables.put(session_id, bundle)
+            return context.view(session)
 
     @router.get("/api/sessions/{session_id}/deliverables/{name}")
     def download_deliverable(session_id: str, name: str) -> Response:
