@@ -3,15 +3,25 @@
 Assertions are structural (stage sequence, counts, closed enums, snapshot
 membership, priced-or-unpriced) — never string equality on prose. Scenario (c)
 additionally pins the R11 forced-complete path and (d) the R4 repair path.
+
+:class:`TestDeliverablesRenderAC9` closes AC9's third clause on the same four
+runs: all three deliverables render, and every component of the final design is
+accounted for in both the cost document and the Terraform skeleton.
 """
 
 from __future__ import annotations
+
+import io
+import zipfile
 
 import pytest
 
 from draftsmith.core.engine import FORCED_COMPLETE_ASSUMPTION, MAX_INTERVIEW_TURNS
 from draftsmith.core.models import ComponentKind, StageId, WellArchitectedReview
+from draftsmith.deliverables.bundle import DELIVERABLE_NAMES, ZIP_ENTRY_ORDER, build_bundle
 from draftsmith.deliverables.cost import UnpricedReason, estimate
+from draftsmith.deliverables.escape import escape
+from draftsmith.deliverables.terraform import IDENTIFIER_PATTERN, MAIN_TF, identifiers
 
 from .harness import (
     SCENARIO_NAMES,
@@ -219,6 +229,104 @@ class TestRepairRetry:
     def test_r17d_final_candidate_set_is_the_repaired_one(self, run_d: EvalRun) -> None:
         assert 2 <= len(run_d.candidates.options) <= 3
         assert run_d.scenario.expects_repair is True
+
+
+class TestDeliverablesRenderAC9:
+    """AC9: for every golden scenario the three deliverables render, and no
+    component of the final design is dropped on the way into either of them."""
+
+    @staticmethod
+    def _main_tf(run: EvalRun) -> str:
+        raw = build_bundle(run.session, SOURCE).terraform_zip
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            return zf.read(MAIN_TF).decode("utf-8")
+
+    def test_ac9_all_three_deliverables_render(self, run: EvalRun) -> None:
+        bundle = build_bundle(run.session, SOURCE)
+        mapping = bundle.as_mapping()
+        assert set(mapping) == set(DELIVERABLE_NAMES)
+        assert bundle.architecture_md.startswith("# ")
+        assert bundle.cost_estimate_md.startswith("# Monthly cost estimate")
+        with zipfile.ZipFile(io.BytesIO(bundle.terraform_zip)) as zf:
+            assert zf.testzip() is None
+            assert [info.filename for info in zf.infolist()] == list(ZIP_ENTRY_ORDER)
+
+    def test_ac9_every_component_appears_in_the_cost_document(self, run: EvalRun) -> None:
+        """Priced or unpriced — R23 forbids silently dropping one, and R26's
+        renderer must carry that through to the page."""
+        cost_md = build_bundle(run.session, SOURCE).cost_estimate_md
+        est = estimate(run.design, SOURCE)
+        priced = {entry.name for entry in est.priced}
+        unpriced = {entry.name for entry in est.unpriced}
+        for component in run.design.components:
+            assert component.name in priced | unpriced, component.name
+            row = f"| {escape(component.name)} | {component.kind.value} |"
+            assert row in cost_md, component.name
+
+    def test_ac9_unpriced_components_carry_a_reason_in_the_document(
+        self, run: EvalRun
+    ) -> None:
+        cost_md = build_bundle(run.session, SOURCE).cost_estimate_md
+        est = estimate(run.design, SOURCE)
+        if not est.unpriced:
+            assert "## Unpriced components" not in cost_md
+            return
+        assert "## Unpriced components" in cost_md
+        section = cost_md.split("## Unpriced components")[1].split("## Not included")[0]
+        for entry in est.unpriced:
+            assert escape(entry.name) in section
+        rows = [line for line in section.splitlines() if line.startswith("| ")]
+        assert len(rows) == len(est.unpriced) + 2  # header + separator
+
+    def test_ac9_every_component_has_a_terraform_resource_or_stub(
+        self, run: EvalRun
+    ) -> None:
+        main_tf = self._main_tf(run)
+        component_identifiers = identifiers(run.design.components)
+        assert len(component_identifiers) == len(run.design.components)
+        for component, identifier in zip(
+            run.design.components, component_identifiers, strict=True
+        ):
+            assert IDENTIFIER_PATTERN.match(identifier), identifier
+            if component.kind is ComponentKind.OTHER:
+                # R27: a marked stub comment, never a resource block.
+                assert f"# STUB: no Terraform template for component {identifier}" in main_tf
+                assert f'"{identifier}" {{' not in main_tf
+            else:
+                assert f'"{identifier}" {{' in main_tf, identifier
+
+    def test_ac9_resource_blocks_match_the_non_other_components(
+        self, run: EvalRun
+    ) -> None:
+        """No stray blocks either: the skeleton renders exactly what the design
+        contains, in component order."""
+        main_tf = self._main_tf(run)
+        emitted = [
+            line.split('"')[3]
+            for line in main_tf.splitlines()
+            if line.startswith("resource ")
+        ]
+        expected = [
+            identifier
+            for component, identifier in zip(
+                run.design.components, identifiers(run.design.components), strict=True
+            )
+            if component.kind is not ComponentKind.OTHER
+        ]
+        assert emitted == expected
+
+    def test_ac9_component_names_appear_in_the_architecture_document(
+        self, run: EvalRun
+    ) -> None:
+        architecture_md = build_bundle(run.session, SOURCE).architecture_md
+        section = architecture_md.split("## Components")[1].split("## Well-Architected")[0]
+        rows = [line for line in section.splitlines() if line.startswith("| ")]
+        assert len(rows) == len(run.design.components) + 2  # header + separator
+        for component in run.design.components:
+            assert escape(component.name) in section
+
+    def test_ac9_deliverables_are_deterministic_per_scenario(self, run: EvalRun) -> None:
+        assert build_bundle(run.session, SOURCE) == build_bundle(run.session, SOURCE)
 
 
 class TestScenarioFilesAsData:
