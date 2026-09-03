@@ -361,6 +361,12 @@ def render_variables_tf(design: FinalDesign) -> str:
     The region default is emitted only when the design's region is a plain
     region token; anything else would put engine-derived free text in an HCL
     value (R29), so it is left to the operator with a note instead.
+
+    That note names the rejected region inside a sanitized ``#`` comment
+    (R29's sanctioned door), mirroring how R24 reports an unsupported region
+    in the cost estimate: honest and marked, rather than quietly missing. The
+    operator can therefore see what the design asked for without opening
+    another document, and the value still never reaches HCL.
     """
     kinds = {component.kind for component in design.components}
     # fullmatch for the same reason as assert_identifier (BUG-7): a region of
@@ -374,8 +380,9 @@ def render_variables_tf(design: FinalDesign) -> str:
     )
     if not region_valid:
         lines = [
-            "# The design's region is not a valid region token, so no default is set;",
-            "# pass -var region=<region> when running Terraform.",
+            "# The design's region was rejected as not a valid region token, so no",
+            "# default is set; pass -var region=<region> when running Terraform.",
+            comment(f"Region the design requested: {design.region}"),
             *lines,
         ]
 

@@ -462,7 +462,19 @@ class TestVariablesTfR30:
         text = render_variables_tf(design(region=region))
         assert not re.search(r"^\s*default\s*=", text, re.MULTILINE)
         assert "pass -var region=" in text
-        assert region.strip() not in text or not region.strip()
+        # Reviewer ruling on S18: the rejected region is *named* in a sanitized
+        # comment (R24's honest-but-marked policy), so the assertion is the
+        # stronger containment property rather than mere absence — no fragment
+        # of the payload may appear outside a `#` comment line.
+        assert "Region the design requested:" in text
+        first_line = (region.splitlines() or [""])[0]
+        if first_line.strip():
+            offenders = [
+                line
+                for line in text.splitlines()
+                if first_line in line and not line.lstrip().startswith("#")
+            ]
+            assert offenders == [], offenders
         parsed = hcl2.loads(text)
         assert "resource" not in parsed
         names = {name.strip('"') for entry in parsed["variable"] for name in entry}
@@ -515,9 +527,16 @@ class TestRegionTokenAnchoring:
     def test_r29_newline_bearing_region_is_not_a_valid_token(self, region: str) -> None:
         assert not REGION_TOKEN.fullmatch(region)
         rendered = render_variables_tf(design([component("s3_bucket")], region=region))
-        # no default is emitted, so the payload never reaches an HCL value
-        assert "us-east-1" not in rendered
+        # no default is emitted, so the payload never reaches an HCL value;
+        # it appears only inside the sanitized note comment (S18 ruling)
+        assert not re.search(r"^\s*default\s*=", rendered, re.MULTILINE)
         assert "pass -var region=" in rendered
+        offenders = [
+            line
+            for line in rendered.splitlines()
+            if "us-east-1" in line and not line.lstrip().startswith("#")
+        ]
+        assert offenders == []
 
 
 class TestMainTfR30:
