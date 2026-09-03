@@ -174,7 +174,7 @@ two that drift.
 
 ~5,650 lines of Python plus ~950 lines of prompts, pricing data and frontend,
 guarded by ~15,400 lines of tests: **2,460 tests, running offline and
-credential-free in under 30 seconds**, covering all 15 acceptance criteria. 76
+credential-free in under 30 seconds**, covering all 15 acceptance criteria. 82
 commits across 5 increments and 5 PRs. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the last of them, and the last two
 `xfail` markers, closed in this increment's review.
