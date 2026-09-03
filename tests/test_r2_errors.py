@@ -1,8 +1,9 @@
 """R2: the error taxonomy — subclass relationships, pinned retryable flags, and
 the single-line-message contract.
 
-BUG-1 (single-line enforcement) is xfailed with a reference to
-docs/test-reports/feature-ds-i1-llm-layer.md.
+BUG-1 (single-line enforcement) was reported here as a strict xfail in
+increment 1 and fixed in that increment's review; the tests it marked are live.
+See docs/test-reports/feature-ds-i1-llm-layer.md.
 """
 
 from __future__ import annotations

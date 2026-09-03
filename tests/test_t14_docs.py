@@ -9,6 +9,7 @@ the repo.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -25,6 +27,36 @@ README = REPO_ROOT / "README.md"
 CASE_STUDY = REPO_ROOT / "docs" / "CASE-STUDY.md"
 IAM_POLICY = REPO_ROOT / "docs" / "iam-policy-bedrock.json"
 SPEC = REPO_ROOT / "docs" / "specs" / "draftsmith-v1.md"
+
+
+def open_bug_markers() -> set[str]:
+    """Bug ids named by a live ``xfail`` marker anywhere in the suite.
+
+    An open defect in this project is a strict ``xfail`` naming it, so this is
+    the repo's own answer to "are there known bugs?" — and the case study's
+    closing claim is checked against it rather than asserted by hand.
+
+    The names are pulled out of the ``xfail`` calls themselves, via the AST,
+    not out of the file text. A file-wide text scan cannot tell a live marker
+    from the docstring of a de-xfailed test that says which bug it now pins —
+    and those docstrings are exactly what a fix leaves behind, so a text scan
+    reports every fixed bug as open forever.
+    """
+    found: set[str] = set()
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "xfail" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call):
+                continue
+            target = node.func
+            if not (isinstance(target, ast.Attribute) and target.attr == "xfail"):
+                continue
+            for text in ast.walk(node):
+                if isinstance(text, ast.Constant) and isinstance(text.value, str):
+                    found.update(re.findall(r"BUG-\d+", text.value))
+    return found
 
 
 def collected_test_count() -> int:
@@ -264,11 +296,40 @@ class TestCaseStudyClaims:
                     rows.append(line)
         return rows
 
+    #: Number words the defect count may be spelled with, so the test derives
+    #: the figure from the document instead of hard-coding this increment's
+    #: total — which is what made this test need editing when the count moved.
+    NUMBER_WORDS: ClassVar[dict[str, int]] = {
+        "Ten": 10,
+        "Eleven": 11,
+        "Twelve": 12,
+        "Thirteen": 13,
+        "Fourteen": 14,
+        "Fifteen": 15,
+        "Sixteen": 16,
+        "Seventeen": 17,
+        "Eighteen": 18,
+        "Nineteen": 19,
+        "Twenty": 20,
+    }
+
     def test_t14_the_defect_table_row_count_matches_the_stated_figure(self, text: str) -> None:
+        """The table, the prose figure and the "By the numbers" figure agree.
+
+        All three are read out of the document, so adding a defect row is a
+        one-place edit and a *disagreement* is what fails — the property worth
+        pinning. Pinning the literal 12 meant the assertion had to be edited
+        every time the number it claimed to protect changed.
+        """
         rows = self.defect_rows(text)
-        assert len(rows) == 12
-        assert "Twelve real defects" in text
-        assert "12\npre-merge defects" in text or "12 pre-merge defects" in text
+        prose = re.search(r"^(\w+) real defects were found", text, re.MULTILINE)
+        assert prose, "the defect-count sentence is not where it was"
+        stated = self.NUMBER_WORDS.get(prose.group(1))
+        assert stated is not None, f"unrecognized number word: {prose.group(1)}"
+        assert len(rows) == stated, f"prose says {stated}, table has {len(rows)}"
+        numbers = re.search(r"(\d+)\s*\npre-merge defects|(\d+) pre-merge defects", text)
+        assert numbers, "the 'By the numbers' defect figure is not where it was"
+        assert int(numbers.group(1) or numbers.group(2)) == stated
 
     def test_t14_every_defect_row_names_who_found_it(self, text: str) -> None:
         for row in self.defect_rows(text):
@@ -298,17 +359,9 @@ class TestCaseStudyClaims:
         """It was my S26; the case study should not inflate the defect count
         with it, and it does not."""
         assert "one ruling rather than a bug" in text
-        assert len(self.defect_rows(text)) == 12
+        for row in self.defect_rows(text):
+            assert "lost update" not in row and "per-session lock" not in row
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-11 (see docs/test-reports/feature-ds-i5.md): the case study's "
-        "'By the numbers' section states '1,966 tests' and '65 commits', both measured "
-        "before the tester's increment-5 suite existed. The repository now collects "
-        "~2,349 tests over 70+ commits, so a reader checking the headline figure finds "
-        "it wrong. A published case study that invites verification should either quote "
-        "a number the repo reproduces or name the commit it was measured at.",
-    )
     def test_t14_the_stated_test_count_matches_the_repository(self, text: str) -> None:
         match = re.search(r"\*\*([\d,]+) tests, running offline", text)
         assert match, "the claim is not where it was"
@@ -316,24 +369,10 @@ class TestCaseStudyClaims:
         actual = collected_test_count()
         assert claimed == actual, f"case study says {claimed}, repo collects {actual}"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-11 (see docs/test-reports/feature-ds-i5.md): the case study ends "
-        "'0 known bugs at release'. Increment 5's testing found two open R42 defects "
-        "(BUG-9 and BUG-10), both currently unfixed and pinned by strict xfails, so the "
-        "claim is false as written at the moment it would be published.",
-    )
     def test_t14_the_zero_known_bugs_claim_holds(self, text: str) -> None:
         assert "0 known bugs at release" in text
-        # An open bug is a strict xfail naming it; scan the suite's own source
-        # rather than re-running pytest inside pytest.
-        open_bugs: set[str] = set()
-        for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
-            source = path.read_text(encoding="utf-8")
-            if "xfail" not in source:
-                continue
-            open_bugs.update(re.findall(r"BUG-\d+", source))
-        assert open_bugs == set(), f"strict xfails still mark open bugs: {sorted(open_bugs)}"
+        open_bugs = open_bug_markers()
+        assert open_bugs == set(), f"xfail markers still name open bugs: {sorted(open_bugs)}"
 
     def test_t14_the_case_study_credits_the_gates_not_the_app(self, text: str) -> None:
         """A factual claim I can check: 'None were found by running the app.'"""
