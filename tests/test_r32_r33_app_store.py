@@ -37,6 +37,19 @@ from .web_helpers import build, script_for
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "draftsmith" / "web"
 
+#: R43 puts provider selection — and therefore the only environment reads and
+#: the only adapter imports in the project — in the web *entry point*. These two
+#: modules are that entry point; every other web module stays inert, which is
+#: what the R32 scans below assert. Increment 5 narrowed the scan from "every
+#: web module" to "every web module except the entry point": the property R32
+#: pins is that the *factory* is pure, and `create_app` still reads nothing.
+ENTRY_POINT_MODULES = {"provider.py", "__main__.py"}
+
+
+def factory_modules() -> list[Path]:
+    """Web modules that must stay free of environment reads and adapters."""
+    return [p for p in sorted(WEB_DIR.glob("*.py")) if p.name not in ENTRY_POINT_MODULES]
+
 
 class Clock:
     """A hand-cranked monotonic clock."""
@@ -110,11 +123,11 @@ class TestFactorySignatureR32:
 
 class TestNoAmbientWiringR32:
     """R32/R43/R45: the factory reads nothing from the environment and reaches
-    no adapter. Provider selection is increment 5's job."""
+    no adapter. Provider selection lives in the R43 entry point instead."""
 
     def test_r32_web_modules_import_no_adapter_and_no_sdk(self) -> None:
         imported: set[str] = set()
-        for path in sorted(WEB_DIR.glob("*.py")):
+        for path in factory_modules():
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Import):
                     imported.update(alias.name for alias in node.names)
@@ -124,7 +137,7 @@ class TestNoAmbientWiringR32:
         assert not any(name.split(".")[0] in {"boto3", "anthropic"} for name in imported)
 
     def test_r32_web_modules_never_read_the_environment(self) -> None:
-        for path in sorted(WEB_DIR.glob("*.py")):
+        for path in factory_modules():
             source = path.read_text(encoding="utf-8")
             for token in ("os.environ", "getenv", "dotenv", "DRAFTSMITH_PROVIDER"):
                 assert token not in source, f"{path.name} references {token}"
