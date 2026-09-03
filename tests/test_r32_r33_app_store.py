@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -37,18 +38,44 @@ from .web_helpers import build, script_for
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "draftsmith" / "web"
 
-#: R43 puts provider selection — and therefore the only environment reads and
-#: the only adapter imports in the project — in the web *entry point*. These two
-#: modules are that entry point; every other web module stays inert, which is
-#: what the R32 scans below assert. Increment 5 narrowed the scan from "every
-#: web module" to "every web module except the entry point": the property R32
-#: pins is that the *factory* is pure, and `create_app` still reads nothing.
-ENTRY_POINT_MODULES = {"provider.py", "__main__.py"}
+#: R43 puts provider selection — and therefore the only environment read and the
+#: only adapter import in the project — in the web wiring layer, which makes the
+#: original "no web module reads the environment" scan false by design. The
+#: increment-5 coder narrowed the scan to exclude {provider.py, __main__.py}
+#: (A-k9); increment 5's tester re-checked that and tightened it to `provider.py`
+#: alone, because `__main__.py` needs no exemption: it reads no environment and
+#: imports no adapter, and only tripped the original scan because that scan
+#: grepped raw text and `__main__.py`'s *docstring* shows `DRAFTSMITH_PROVIDER=…`
+#: usage examples. The env scan below now ignores docstrings and comments, so the
+#: entry point is covered again. See the increment-5 test report, "A-k9".
+ENV_READING_MODULES = {"provider.py"}
 
 
 def factory_modules() -> list[Path]:
     """Web modules that must stay free of environment reads and adapters."""
-    return [p for p in sorted(WEB_DIR.glob("*.py")) if p.name not in ENTRY_POINT_MODULES]
+    return [p for p in sorted(WEB_DIR.glob("*.py")) if p.name not in ENV_READING_MODULES]
+
+
+def code_without_docstrings_or_comments(path: Path) -> str:
+    """The module's executable text: string literals kept, docstrings dropped.
+
+    A raw-text grep cannot tell `os.environ` in code from `DRAFTSMITH_PROVIDER=`
+    in a usage example, and that difference is exactly what A-k9 turned on.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            body[0] = ast.Expr(value=ast.Constant(value=Ellipsis))
+    # `ast.unparse` drops comments outright and re-emits the executable text.
+    return ast.unparse(ast.fix_missing_locations(tree))
 
 
 class Clock:
@@ -137,10 +164,63 @@ class TestNoAmbientWiringR32:
         assert not any(name.split(".")[0] in {"boto3", "anthropic"} for name in imported)
 
     def test_r32_web_modules_never_read_the_environment(self) -> None:
+        """Docstrings and comments are excluded, so a module may *document*
+        `DRAFTSMITH_PROVIDER=…` without being exempted from the scan."""
         for path in factory_modules():
-            source = path.read_text(encoding="utf-8")
+            source = code_without_docstrings_or_comments(path)
             for token in ("os.environ", "getenv", "dotenv", "DRAFTSMITH_PROVIDER"):
                 assert token not in source, f"{path.name} references {token}"
+
+    def test_r32_the_entry_point_module_needs_no_exemption(self) -> None:
+        """A-k9 excluded `__main__.py` alongside `provider.py`. It does not need
+        the exemption: it reads no environment and imports no adapter, and only
+        tripped the original scan through its docstring's usage examples."""
+        main = WEB_DIR / "__main__.py"
+        assert main in factory_modules(), "the entry point must stay inside the scan"
+        code = code_without_docstrings_or_comments(main)
+        for token in ("os.environ", "getenv", "DRAFTSMITH_PROVIDER", "DRAFTSMITH_MODEL"):
+            assert token not in code, token
+        assert "DRAFTSMITH_PROVIDER" in main.read_text(encoding="utf-8"), (
+            "the raw text does contain it — in the docstring, which is why the "
+            "text-grep version of this scan needed narrowing"
+        )
+
+    def test_r43_provider_is_the_only_module_in_the_package_reading_the_environment(
+        self,
+    ) -> None:
+        """The positive test the A-k9 narrowing gave up: instead of asserting
+        that no web module reads the environment, assert that exactly one module
+        in the *whole package* does, and that it is the R43 wiring."""
+        package = WEB_DIR.parent
+        readers: set[str] = set()
+        for path in sorted(package.rglob("*.py")):
+            code = code_without_docstrings_or_comments(path)
+            if any(token in code for token in ("os.environ", "os.getenv", "getenv(")):
+                readers.add(str(path.relative_to(package)))
+        assert readers == {
+            "web/provider.py",
+            "adapters/anthropic.py",
+        }, readers
+
+    def test_r43_the_adapter_reads_only_its_own_credential_variable(self) -> None:
+        """`adapters/anthropic.py` is the second reader above; R40 limits it to
+        checking that its key variable is *present*."""
+        from draftsmith.adapters import anthropic as adapter
+
+        code = code_without_docstrings_or_comments(Path(adapter.__file__))
+        assert "os.environ" in code
+        assert adapter.API_KEY_ENV == "ANTHROPIC_API_KEY"
+        # No other variable is consulted, and the value is never returned.
+        assert "DRAFTSMITH_" not in code
+        assert "AWS_" not in code
+
+    def test_r43_provider_reads_only_the_three_documented_variables(self) -> None:
+        from draftsmith.web import provider
+
+        code = code_without_docstrings_or_comments(Path(provider.__file__))
+        found = set(re.findall(r"['\"]([A-Z][A-Z0-9_]{3,})['\"]", code))
+        assert found == {"DRAFTSMITH_PROVIDER", "DRAFTSMITH_MODEL", "AWS_REGION"}, found
+        assert {provider.PROVIDER_ENV, provider.MODEL_ENV, provider.REGION_ENV} == found
 
     def test_r32_importing_the_app_module_loads_no_sdk(self) -> None:
         import subprocess
