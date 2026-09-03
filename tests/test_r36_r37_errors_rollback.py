@@ -317,23 +317,62 @@ class TestBodyLimits413And422R36:
                 detail = error_of(http.post(f"/api/sessions/{session_id}/messages", json=body))
                 assert needle not in detail["message"], body
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-8 (see docs/test-reports/feature-ds-i4.md): with extra=\"forbid\" "
-        "(A-j7) the 422 message is built from error['loc'], and for an unexpected field "
-        "the location IS the client-supplied key — so an arbitrary caller-controlled "
-        "string is reflected verbatim into the response body, contradicting the module's "
-        "own claim that submitted values are dropped. Not XSS (textContent + CSP), but "
-        "unnecessary reflection; naming the offending field without echoing it fixes it.",
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "SUPER-SECRET-VALUE-abcdef",
+            "<script>alert(1)</script>",
+            "a" * 500,
+            "body.message",          # a key that mimics a real location
+            "../../etc/passwd",
+        ],
     )
-    def test_r36_a_422_never_echoes_a_submitted_field_name(self) -> None:
-        needle = "SUPER-SECRET-VALUE-abcdef"
+    def test_r36_a_422_never_echoes_a_submitted_field_name(self, key: str) -> None:
+        """BUG-8 (fixed): with extra="forbid" the *location* of an unexpected
+        field is the key the caller chose, so unexpected fields are reported by
+        count rather than by name."""
         with app_client() as (http, _, _):
             session_id = http.post("/api/sessions").json()["session_id"]
             detail = error_of(
                 http.post(
                     f"/api/sessions/{session_id}/messages",
-                    json={"message": "ok", needle: 1},
+                    json={"message": "ok", key: 1},
+                )
+            )
+            assert key not in detail["message"]
+            assert detail["message"] == "body: 1 unexpected field (not permitted)"
+
+    def test_r36_multiple_unexpected_fields_are_counted_not_named(self) -> None:
+        with app_client() as (http, _, _):
+            session_id = http.post("/api/sessions").json()["session_id"]
+            detail = error_of(
+                http.post(
+                    f"/api/sessions/{session_id}/messages",
+                    json={"message": "ok", "alpha": 1, "beta": 2, "gamma": 3},
+                )
+            )
+            assert detail["message"] == "body: 3 unexpected fields (not permitted)"
+            for key in ("alpha", "beta", "gamma"):
+                assert key not in detail["message"]
+
+    def test_r36_declared_field_locations_are_still_reported(self) -> None:
+        """The fix must not blind the message to genuine, model-derived
+        locations — those come from the schema, not the request."""
+        with app_client() as (http, _, _):
+            session_id = http.post("/api/sessions").json()["session_id"]
+            detail = error_of(
+                http.post(f"/api/sessions/{session_id}/messages", json={"message": 5})
+            )
+            assert "body.message" in detail["message"]
+
+    def test_r36_a_422_on_select_also_hides_unexpected_field_names(self) -> None:
+        needle = "LEAK-ME-42"
+        with app_client() as (http, _, _):
+            view = drive_to_selection(http)
+            detail = error_of(
+                http.post(
+                    f"/api/sessions/{view['session_id']}/select",
+                    json={"candidate_id": view["candidates"][0]["id"], needle: 1},
                 )
             )
             assert needle not in detail["message"]

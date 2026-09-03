@@ -208,14 +208,47 @@ def handle_validation_error(request: Request, exc: Exception) -> Response:
     The message is built from field locations and pydantic's own messages only;
     submitted values are deliberately dropped, so an over-long or hostile
     string is never echoed back into a response.
+
+    Nothing client-supplied reaches it, keys included (BUG-8). With
+    ``extra="forbid"`` (A-j7) the *location* of an unexpected field is the key
+    the caller chose, so those errors are reported by count instead of by name;
+    any other location component that is not a declared-field identifier or a
+    list index is replaced too, so a future model with dict-keyed fields cannot
+    reopen the hole.
     """
     assert isinstance(exc, RequestValidationError)
-    problems = "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
-    )
+    problems: list[str] = []
+    unexpected = 0
+    for error in exc.errors():
+        if error["type"] == "extra_forbidden":
+            unexpected += 1
+            continue
+        location = ".".join(_safe_loc_part(part) for part in error["loc"])
+        problems.append(f"{location}: {error['msg']}")
+    if unexpected:
+        problems.append(
+            f"body: {unexpected} unexpected field{'s' if unexpected > 1 else ''} "
+            "(not permitted)"
+        )
     return error_response(
-        422, "invalid_request", problems or "request body failed validation", retryable=False
+        422,
+        "invalid_request",
+        "; ".join(problems) or "request body failed validation",
+        retryable=False,
     )
+
+
+def _safe_loc_part(part: object) -> str:
+    """One component of a pydantic error location, with nothing caller-chosen.
+
+    Declared field names are identifiers and list positions are integers; both
+    come from the model, not the request. Anything else is caller-influenced
+    and is reported positionally instead of quoted (BUG-8).
+    """
+    if isinstance(part, int):
+        return str(part)
+    text = str(part)
+    return text if text.isidentifier() else "<field>"
 
 
 #: Codes for the HTTP errors the framework raises before a route is reached.
