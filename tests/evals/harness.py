@@ -335,13 +335,69 @@ def live_evals_enabled() -> bool:
 
 
 def live_skip_reason() -> str | None:
-    """Why a live replay would skip, naming the gate; ``None`` when it may run."""
+    """Why a live replay would skip on the *gate*; ``None`` when the gate is open.
+
+    Provider selection is a separate condition — see
+    :func:`live_client_or_skip_reason`, which checks this first and then the
+    R43 wiring.
+    """
     if os.environ.get(LIVE_EVALS_ENV) != "1":
         return f"live evals are gated behind {LIVE_EVALS_ENV}=1"
     if not any(os.environ.get(var) for var in PROVIDER_CREDENTIAL_VARS):
         names = ", ".join(PROVIDER_CREDENTIAL_VARS)
         return f"{LIVE_EVALS_ENV}=1 but no provider credentials set ({names})"
     return None
+
+
+def live_client() -> LLMClient:
+    """Build the real adapter ``DRAFTSMITH_PROVIDER`` selects (R18, R43).
+
+    The harness keeps no provider knowledge of its own: it asks the web layer's
+    R43 wiring, which is the one place in the project that maps environment to
+    adapter, so a live replay talks to exactly the provider a served draftsmith
+    would. Imported inside the function so the offline harness never imports
+    ``web`` or an adapter.
+
+    Raises:
+        ProviderConfigError: the provider, model id, SDK or credentials are
+            missing — the same sanitized one-line failure a real startup gives.
+    """
+    from draftsmith.web.provider import build_llm_client
+
+    return build_llm_client()
+
+
+def live_client_or_skip_reason() -> tuple[LLMClient | None, str | None]:
+    """The live client, or the reason a live replay must skip (R18).
+
+    Exactly one half is ``None``. The gate is checked in order: the
+    ``DRAFTSMITH_LIVE_EVALS`` flag and credentials first (:func:`live_skip_reason`),
+    then the provider selection — ``fixture`` is the default and is *not* a live
+    provider, so it skips rather than silently replaying against the offline
+    demo client — and finally the adapter build, whose own failure message names
+    what is missing.
+    """
+    reason = live_skip_reason()
+    if reason is not None:
+        return None, reason
+
+    from draftsmith.web.provider import (
+        DEFAULT_PROVIDER,
+        PROVIDER_ENV,
+        ProviderConfigError,
+        resolve_provider,
+    )
+
+    try:
+        provider = resolve_provider(os.environ)
+        if provider == DEFAULT_PROVIDER:
+            return None, (
+                f"{PROVIDER_ENV} selects the offline demo client; set it to a real "
+                "provider for a live replay"
+            )
+        return live_client(), None
+    except ProviderConfigError as exc:
+        return None, exc.message
 
 
 def run_scenario_live(
@@ -355,8 +411,9 @@ def run_scenario_live(
     The scripted LLM payloads are ignored; the user's answers drive the
     interview until the model completes it or the R11 cap does, and the first
     candidate the model proposed is selected (real ids differ from the
-    script's). Requires an increment-5 adapter as ``client``; the harness
-    itself has no provider dependency.
+    script's). Pass :func:`live_client` for ``client``; the harness itself has
+    no provider dependency, and :func:`structural_failures` grades the result
+    exactly as it grades an offline run.
     """
     if not isinstance(scenario, Scenario):
         scenario = load_scenario(scenario)
