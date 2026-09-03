@@ -13,8 +13,8 @@ in draftsmith's own source or in a bounded integer:
 
 1. a *label* — either a module constant naming the adapter, or the provider
    exception's class name passed through :func:`safe_class_name`, which is a
-   Python identifier from the SDK's own class definitions and is rejected
-   outright if it does not look like one;
+   CamelCase exception-class name from the SDK's own class definitions and is
+   rejected outright if it does not look like one;
 2. a *summary* — one of a fixed set of module constants chosen by
    classification, never a string that came off the wire;
 3. an optional HTTP *status*, an ``int``.
@@ -46,10 +46,19 @@ MAX_ADAPTER_MESSAGE_CHARS = 200
 #: Used when a provider exception's class name does not look like a class name.
 FALLBACK_LABEL = "ProviderError"
 
-#: A Python class name and nothing else: no spaces, no punctuation beyond ``_``,
-#: no ``-``/``.``/``/``/``+``, and short. Credential material and payload
-#: fragments cannot satisfy it, which is the point.
-_CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,47}\Z")
+#: An *exception class name* and nothing else: CamelCase, no underscores, no
+#: punctuation, short, and ending in the suffix every exception class in
+#: botocore, the Anthropic SDK and the standard library uses.
+#:
+#: Requiring the suffix rather than merely "is an identifier" is what makes the
+#: docstring's claim true (BUG-9): an AWS access key id is 20 uppercase
+#: alphanumerics — a perfectly valid identifier — and a session-token fragment
+#: is mixed-case alphanumerics, so an identifier test admits exactly the shapes
+#: AWS credentials take. A credential does not end in ``Error``/``Exception``.
+#: The cost is that an SDK exception named without the conventional suffix
+#: renders as :data:`FALLBACK_LABEL`, which is a safe degradation and matches
+#: the trade A-k2 already makes elsewhere.
+_CLASS_NAME = re.compile(r"[A-Z][A-Za-z0-9]{0,32}(?:Error|Exception)\Z")
 
 
 class ProviderUnavailableError(RuntimeError):
@@ -90,11 +99,24 @@ def safe_class_name(exc: BaseException) -> str:
     SDK exception classes are defined in the SDK's own source (botocore builds
     its modeled errors from a bundled service model, not from the response
     body), so this is code-derived text. The pattern is belt and braces: it
-    bounds the length and rejects every character class a key, a header or a
-    payload fragment would need.
+    bounds the length, rejects every character class a key, a header or a
+    payload fragment would need, and — because credentials are identifiers too
+    (BUG-9) — requires the ``Error``/``Exception`` suffix that distinguishes an
+    exception class name from an arbitrary token.
     """
-    name = single_line(type(exc).__name__).strip()
-    return name if _CLASS_NAME.fullmatch(name) else FALLBACK_LABEL
+    return safe_label(type(exc).__name__)
+
+
+def safe_label(name: str) -> str:
+    """The name-level guard, for callers that hold a name rather than an exception.
+
+    Exposed so every function that can build an adapter message sanitizes its
+    own input rather than relying on a caller having done it (BUG-10): the
+    guarantee is a property of the message-building boundary, not of the
+    current call graph.
+    """
+    flattened = single_line(name).strip()
+    return flattened if _CLASS_NAME.fullmatch(flattened) else FALLBACK_LABEL
 
 
 def adapter_message(label: str, summary: str, *, status: int | None = None) -> str:
@@ -123,5 +145,6 @@ __all__ = [
     "ProviderUnavailableError",
     "adapter_message",
     "safe_class_name",
+    "safe_label",
     "sdk_installed",
 ]

@@ -98,8 +98,14 @@ def a_request(**overrides: Any) -> LLMRequest:
     return LLMRequest(**payload)
 
 
-class Boom(Exception):
-    """A stand-in SDK exception; `response`/`status_code` are duck-typed."""
+class BoomError(Exception):
+    """A stand-in SDK exception; `response`/`status_code` are duck-typed.
+
+    Named with the conventional ``Error`` suffix because that is what real SDK
+    exception classes look like and what the R42 class-name guard requires
+    (BUG-9); these tests are about `failure_shape`'s duck-typing, not about the
+    guard, so the name should not be the thing under test.
+    """
 
     def __init__(self, message: str = "boom", **attributes: Any) -> None:
         super().__init__(message)
@@ -698,33 +704,33 @@ class TestClassificationR41:
         assert module.classify_failure(exception_name="X", status_code=429).retryable is True
 
     def test_r41_bedrock_failure_shape_reads_a_client_error(self) -> None:
-        exc = Boom(
+        exc = BoomError(
             response={
                 "Error": {"Code": "ThrottlingException", "Message": "slow down"},
                 "ResponseMetadata": {"HTTPStatusCode": 429},
             }
         )
-        assert bedrock_adapter.failure_shape(exc) == ("Boom", "ThrottlingException", 429)
+        assert bedrock_adapter.failure_shape(exc) == ("BoomError", "ThrottlingException", 429)
 
     @pytest.mark.parametrize(
         "response",
         [None, "not a mapping", {"Error": "not a mapping"}, {"ResponseMetadata": {}}, {}],
     )
     def test_r41_bedrock_failure_shape_drops_unexpected_types(self, response: Any) -> None:
-        name, code, status = bedrock_adapter.failure_shape(Boom(response=response))
-        assert name == "Boom"
+        name, code, status = bedrock_adapter.failure_shape(BoomError(response=response))
+        assert name == "BoomError"
         assert code is None
         assert status is None
 
     def test_r41_bedrock_failure_shape_rejects_a_bool_status(self) -> None:
         """`True` is an `int` in Python; an HTTP status it is not."""
-        exc = Boom(response={"ResponseMetadata": {"HTTPStatusCode": True}})
+        exc = BoomError(response={"ResponseMetadata": {"HTTPStatusCode": True}})
         assert bedrock_adapter.failure_shape(exc)[2] is None
 
     def test_r41_anthropic_failure_shape_reads_status_code(self) -> None:
-        assert anthropic_adapter.failure_shape(Boom(status_code=429)) == ("Boom", 429)
-        assert anthropic_adapter.failure_shape(Boom()) == ("Boom", None)
-        assert anthropic_adapter.failure_shape(Boom(status_code=True))[1] is None
+        assert anthropic_adapter.failure_shape(BoomError(status_code=429)) == ("BoomError", 429)
+        assert anthropic_adapter.failure_shape(BoomError()) == ("BoomError", None)
+        assert anthropic_adapter.failure_shape(BoomError(status_code=True))[1] is None
 
 
 class TestClientShellsR41:
@@ -750,10 +756,10 @@ class TestClientShellsR41:
     @pytest.mark.parametrize(
         ("error", "expected"),
         [
-            (Boom(response={"Error": {"Code": "ThrottlingException"}}), LLMTransportError),
-            (Boom(response={"Error": {"Code": "AccessDeniedException"}}), LLMAuthError),
+            (BoomError(response={"Error": {"Code": "ThrottlingException"}}), LLMTransportError),
+            (BoomError(response={"Error": {"Code": "AccessDeniedException"}}), LLMAuthError),
             (
-                Boom(response={"ResponseMetadata": {"HTTPStatusCode": 400}}),
+                BoomError(response={"ResponseMetadata": {"HTTPStatusCode": 400}}),
                 LLMResponseError,
             ),
         ],
@@ -768,9 +774,9 @@ class TestClientShellsR41:
     @pytest.mark.parametrize(
         ("error", "expected"),
         [
-            (Boom(status_code=429), LLMTransportError),
-            (Boom(status_code=401), LLMAuthError),
-            (Boom(status_code=400), LLMResponseError),
+            (BoomError(status_code=429), LLMTransportError),
+            (BoomError(status_code=401), LLMAuthError),
+            (BoomError(status_code=400), LLMResponseError),
         ],
     )
     def test_r41_an_anthropic_sdk_exception_maps_to_the_taxonomy(
@@ -786,7 +792,7 @@ class TestClientShellsR41:
         from draftsmith.llm.client import LLMError
 
         transports = [
-            Boom("plain"),
+            BoomError("plain"),
             KeyError("weird"),
             ValueError("odd"),
             RuntimeError("unexpected"),
@@ -842,8 +848,8 @@ class TestSharedHelpers:
         ("name", "expected"),
         [
             ("ClientError", "ClientError"),
-            ("_Private", "_Private"),
-            ("A1_b2", "A1_b2"),
+            ("ValidationException", "ValidationException"),
+            ("APITimeoutError", "APITimeoutError"),
         ],
     )
     def test_safe_class_name_accepts_class_names(self, name: str, expected: str) -> None:
@@ -851,7 +857,19 @@ class TestSharedHelpers:
 
     @pytest.mark.parametrize(
         "name",
-        ["A" * 60, "has space", "AKIA-EXAMPLE", "sk.ant.key", "with/slash", "1leading"],
+        [
+            "A" * 60,
+            "has space",
+            "AKIA-EXAMPLE",
+            "sk.ant.key",
+            "with/slash",
+            "1leading",
+            # BUG-9: identifiers that are not exception class names, including
+            # the exact shape of an AWS access key id.
+            "_Private",
+            "A1_b2",
+            "AKIAIOSFODNN7EXAMPLE",
+        ],
     )
     def test_safe_class_name_rejects_anything_else(self, name: str) -> None:
         assert safe_class_name(type(name, (Exception,), {})()) == FALLBACK_LABEL

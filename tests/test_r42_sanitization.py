@@ -30,7 +30,7 @@ from draftsmith.adapters import bedrock as bedrock_adapter
 from draftsmith.llm.client import LLMError
 from draftsmith.web.provider import ProviderConfigError, build_llm_client
 
-from .test_r40_r41_adapters import Boom, StubMessagesApi, StubRuntime, a_request
+from .test_r40_r41_adapters import BoomError, StubMessagesApi, StubRuntime, a_request
 
 #: Strings that must never appear in anything draftsmith raises. Real shapes,
 #: because a test that plants "SECRET" proves less than one that plants a key.
@@ -94,7 +94,7 @@ def assert_clean(exc: BaseException, *, label: str = "") -> None:
     assert all(char.isprintable() or char == " " for char in message), label
 
 
-def hostile_bedrock_error(**overrides: Any) -> Boom:
+def hostile_bedrock_error(**overrides: Any) -> BoomError:
     """A `ClientError`-shaped exception with a secret in every field."""
     payload: dict[str, Any] = {
         "Error": {
@@ -113,15 +113,15 @@ def hostile_bedrock_error(**overrides: Any) -> Boom:
         "message": SECRETS["user_answer"],
     }
     payload.update(overrides)
-    return Boom(
+    return BoomError(
         f"An error occurred: {SECRETS['anthropic_key']} at {SECRETS['internal_path']}",
         response=payload,
         operation_name=f"Converse/{SECRETS['model_id']}",
     )
 
 
-def hostile_anthropic_error() -> Boom:
-    return Boom(
+def hostile_anthropic_error() -> BoomError:
+    return BoomError(
         f"Error code: 400 - {{'error': {{'message': '{SECRETS['prompt_fragment']}'}}}} "
         f"{SECRETS['env_assignment']}",
         status_code=400,
@@ -157,21 +157,50 @@ class TestAdapterMessageConstruction:
         """Guard against the split above going vacuous."""
         assert self.IDENTIFIER_SECRETS, "no identifier-shaped secret is being tested"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-9 (see docs/test-reports/feature-ds-i5.md): the class-name pattern "
-        "`[A-Za-z_][A-Za-z0-9_]{0,47}` accepts an AWS access key id (AKIA… / ASIA…, 20 "
-        "uppercase alphanumerics) and session-token fragments verbatim, so the module "
-        "docstring's claim that 'credential material and payload fragments cannot satisfy "
-        "it' is false for exactly the shape AWS credentials take. Unreachable today (the "
-        "input is a Python class name from the SDK's own source), but this is the "
-        "belt-and-braces control R42 leans on after S25 made R42 load-bearing.",
-    )
     @pytest.mark.parametrize("secret", IDENTIFIER_SECRETS)
     def test_r42_an_identifier_shaped_secret_is_also_rejected(self, secret: str) -> None:
+        """BUG-9 (fixed): credentials are identifiers too — an AWS access key id
+        is 20 uppercase alphanumerics — so the guard requires an exception
+        class name, not merely an identifier."""
         fake = type("X", (Exception,), {})()
         type(fake).__name__ = secret
         assert safe_class_name(fake) == FALLBACK_LABEL
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "ClientError",
+            "ValidationException",
+            "ThrottlingException",
+            "NoCredentialsError",
+            "NoRegionError",
+            "EndpointConnectionError",
+            "AccessDeniedException",
+            "ServiceQuotaExceededException",
+            "APIError",
+            "APITimeoutError",
+            "RateLimitError",
+            "AuthenticationError",
+            "InternalServerError",
+            "SSLError",
+            "KeyError",
+            "OSError",
+            "UnicodeDecodeError",
+        ],
+    )
+    def test_r42_real_sdk_exception_names_still_survive_the_guard(self, name: str) -> None:
+        """The tightened guard must not blind the message to the one useful
+        debugging token: every exception class botocore, the Anthropic SDK and
+        the standard library actually raise still renders."""
+        assert safe_class_name(type(name, (Exception,), {})()) == name
+
+    @pytest.mark.parametrize("name", ["_Private", "A1_b2", "Timeout", "Cancelled", "AKIA1234"])
+    def test_r42_an_identifier_that_is_not_an_exception_class_name_is_replaced(
+        self, name: str
+    ) -> None:
+        """The shapes BUG-9 was about: valid identifiers that are not exception
+        class names degrade to the fallback rather than being echoed."""
+        assert safe_class_name(type(name, (Exception,), {})()) == FALLBACK_LABEL
 
     @pytest.mark.parametrize(
         "name",
@@ -395,7 +424,7 @@ class TestHostileExceptionsThroughClassification:
 
     def test_r42_a_secret_shaped_status_code_cannot_smuggle_text(self) -> None:
         """Only an int reaches the message, so a string status is dropped."""
-        exc = Boom(response={"ResponseMetadata": {"HTTPStatusCode": SECRETS["auth_header"]}})
+        exc = BoomError(response={"ResponseMetadata": {"HTTPStatusCode": SECRETS["auth_header"]}})
         assert_clean(bedrock_adapter.failure_from_exception(exc), label="string status")
 
 
@@ -439,7 +468,7 @@ class TestHostileExceptionsThroughComplete:
             system=SECRETS["prompt_fragment"],
             tool_choice="interview_turn",
         )
-        client = bedrock_adapter.BedrockClient("m", runtime=StubRuntime(error=Boom("plain")))
+        client = bedrock_adapter.BedrockClient("m", runtime=StubRuntime(error=BoomError("plain")))
         with pytest.raises(LLMError) as excinfo:
             client.complete(request)
         assert_clean(excinfo.value, label="request echo")
@@ -539,7 +568,7 @@ class TestNoTracebackChainAK1:
 
         def naive() -> None:
             try:
-                raise Boom(SECRETS["aws_secret_key"])
+                raise BoomError(SECRETS["aws_secret_key"])
             except Exception:
                 raise LLMError("classified") from None
 
