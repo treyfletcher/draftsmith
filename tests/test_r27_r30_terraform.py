@@ -5,7 +5,7 @@ HCL parsing uses ``python-hcl2``, a dev-only local install that is deliberately
 NOT in ``pyproject.toml``; those tests skip when it is absent. ``terraform``/
 ``tofu`` on PATH enables the real ``fmt -check``; CI is authoritative.
 
-BUG-6 is xfailed with a reference to docs/test-reports/feature-ds-i3.md.
+BUG-6 and BUG-7 were fixed in review; their tests now pin the fixed behaviour.
 """
 
 from __future__ import annotations
@@ -244,18 +244,13 @@ class TestAssertIdentifierR28:
         with pytest.raises(DeliverableError):
             assert_identifier(identifier)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-7 (see docs/test-reports/feature-ds-i3.md): assert_identifier uses "
-        "re.match with a `$` anchor, and `$` also matches immediately before a final "
-        "newline, so an identifier ending in \\n passes the guard even though R28's "
-        "pattern does not admit it. Unreachable through slug() today, but the guard's "
-        "whole purpose is to stop a future template change smuggling raw text into HCL. "
-        "re.fullmatch (or \\Z) fixes it.",
-    )
-    def test_r28_trailing_newline_identifier_fails_closed(self) -> None:
+    @pytest.mark.parametrize("bad", ["a\n", "abc\n", "a\n\n", "abc\r\n"])
+    def test_r28_trailing_newline_identifier_fails_closed(self, bad: str) -> None:
+        """BUG-7 (fixed): `$` also matches before a trailing newline, so the
+        guard used fullmatch. Anchoring is the whole point of a fail-closed
+        assertion."""
         with pytest.raises(DeliverableError):
-            assert_identifier("a\n")
+            assert_identifier(bad)
 
     def test_r28_error_never_echoes_the_offending_text(self) -> None:
         with pytest.raises(DeliverableError) as excinfo:
@@ -510,6 +505,19 @@ class TestVariablesTfR30:
         )
         declared = set(re.findall(r'variable "([^"]+)"', files[VARIABLES_TF]))
         assert declared == referenced
+
+
+class TestRegionTokenAnchoring:
+    """BUG-7's family: REGION_TOKEN gates whether an engine-derived region may
+    reach an HCL value, so it must be anchored the same way."""
+
+    @pytest.mark.parametrize("region", ["us-east-1\n", "us-east-1\n}", "us-east-1\r\n"])
+    def test_r29_newline_bearing_region_is_not_a_valid_token(self, region: str) -> None:
+        assert not REGION_TOKEN.fullmatch(region)
+        rendered = render_variables_tf(design([component("s3_bucket")], region=region))
+        # no default is emitted, so the payload never reaches an HCL value
+        assert "us-east-1" not in rendered
+        assert "pass -var region=" in rendered
 
 
 class TestMainTfR30:

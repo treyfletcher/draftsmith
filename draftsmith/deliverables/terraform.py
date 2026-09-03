@@ -123,7 +123,10 @@ def assert_identifier(identifier: str) -> None:
     can smuggle engine-derived text into HCL. The message never echoes the
     offending text.
     """
-    if not IDENTIFIER_PATTERN.match(identifier):
+    # fullmatch, not match: Python's `$` also matches just before a trailing
+    # newline, so `match` would accept "a\n" — precisely the smuggling shape
+    # this guard exists to stop (BUG-7).
+    if not IDENTIFIER_PATTERN.fullmatch(identifier):
         raise DeliverableError(
             "refusing to render a Terraform identifier that does not match "
             "^[a-z][a-z0-9_]{0,62}$"
@@ -360,7 +363,9 @@ def render_variables_tf(design: FinalDesign) -> str:
     value (R29), so it is left to the operator with a note instead.
     """
     kinds = {component.kind for component in design.components}
-    region_valid = bool(REGION_TOKEN.match(design.region))
+    # fullmatch for the same reason as assert_identifier (BUG-7): a region of
+    # "us-east-1\n..." must not pass a token check and reach an HCL value.
+    region_valid = bool(REGION_TOKEN.fullmatch(design.region))
     lines: list[str] = _variable(
         "region",
         "AWS region for every resource in this skeleton.",
