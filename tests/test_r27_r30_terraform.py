@@ -1,9 +1,10 @@
 """R27-R30: the Terraform skeleton — registry, slugging, comment sanitization,
 the three files, and the fmt/validate invariants.
 
-HCL parsing uses ``python-hcl2``, a dev-only local install that is deliberately
-NOT in ``pyproject.toml``; those tests skip when it is absent. ``terraform``/
-``tofu`` on PATH enables the real ``fmt -check``; CI is authoritative.
+HCL parsing uses ``python-hcl2``, a declared ``dev`` dependency, so it is
+imported outright: a missing parser is a loud collection error, never a silent
+skip that drops this whole module from the run (S24). ``terraform``/``tofu`` on
+PATH enables the real ``fmt -check``; CI is authoritative for validate.
 
 BUG-6 and BUG-7 were fixed in review; their tests now pin the fixed behaviour.
 """
@@ -16,6 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import ClassVar
 
+import hcl2
 import pytest
 
 from draftsmith.core.errors import DeliverableError
@@ -42,8 +44,6 @@ from draftsmith.deliverables.terraform import (
 )
 
 from .deliverables_helpers import AC9_NAME, all_kind_components, component, design
-
-hcl2 = pytest.importorskip("hcl2", reason="python-hcl2 is a dev-only local install")
 
 TERRAFORM_BIN = shutil.which("terraform") or shutil.which("tofu")
 

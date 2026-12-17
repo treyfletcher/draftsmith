@@ -1,0 +1,276 @@
+/* draftsmith chat page. No build step, no imports, no external resources (R38). */
+
+:root {
+  --ink: #16202a;
+  --muted: #5b6b7a;
+  --line: #d7dee5;
+  --panel: #ffffff;
+  --page: #f4f6f8;
+  --accent: #1f6feb;
+  --accent-ink: #ffffff;
+  --warn-bg: #fdecea;
+  --warn-line: #f2b8b2;
+  --warn-ink: #8a1c12;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0 1rem 3rem;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+main,
+.masthead {
+  max-width: 46rem;
+  margin: 0 auto;
+}
+
+.masthead {
+  padding: 2rem 0 1rem;
+}
+
+.masthead h1 {
+  margin: 0;
+  font-size: 1.6rem;
+  letter-spacing: 0.02em;
+}
+
+.tagline {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+}
+
+.posture {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--warn-ink);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1rem 1.25rem 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.panel h2 {
+  margin-top: 0;
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.transcript {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.turn {
+  margin-bottom: 0.75rem;
+}
+
+.turn .role {
+  display: block;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.turn .text {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-assistant .text {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75rem;
+}
+
+.turn-user .text {
+  border-left: 3px solid var(--line);
+  padding-left: 0.75rem;
+}
+
+.status {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.spinner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  color: var(--muted);
+}
+
+.spinner-dot {
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner-dot {
+    animation: none;
+  }
+}
+
+.error {
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.error-message {
+  margin: 0 0 0.5rem;
+  word-break: break-word;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.composer label {
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+textarea {
+  width: 100%;
+  font: inherit;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  resize: vertical;
+}
+
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--warn-ink);
+  border-color: var(--warn-line);
+}
+
+button[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.candidate {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+}
+
+.candidate h3 {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.candidate p {
+  margin: 0 0 0.5rem;
+}
+
+.candidate ul {
+  margin: 0 0 0.75rem;
+  padding-left: 1.1rem;
+  color: var(--muted);
+}
+
+.design-title {
+  margin: 0 0 0.25rem;
+}
+
+.design-region {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.components {
+  padding-left: 1.1rem;
+}
+
+.components .kind {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.deliverables {
+  margin-top: 1rem;
+}
+
+.downloads {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.downloads li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.downloads a {
+  color: var(--accent);
+}
+
+.preview {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+}
