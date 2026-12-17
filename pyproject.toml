@@ -53,6 +53,13 @@ strict = true
 warn_unreachable = true
 files = ["draftsmith"]
 
+# The provider SDKs are optional extras (R40): the adapters import them lazily
+# and the offline suite runs with neither installed, so mypy must type-check
+# `draftsmith/adapters/` in an environment where they are absent.
+[[tool.mypy.overrides]]
+module = ["anthropic", "anthropic.*", "boto3", "boto3.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

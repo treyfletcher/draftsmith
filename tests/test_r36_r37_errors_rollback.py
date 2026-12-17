@@ -67,6 +67,8 @@ class TestErrorShapeR36:
             assert_security_headers(response)
 
     def test_r36_unknown_session_is_404_unknown_session(self) -> None:
+        """AC10's first clause; the rest of AC10 is the wrong_stage,
+        unknown_candidate and not_generated classes below."""
         with app_client() as (http, _, _):
             detail = error_of(http.get("/api/sessions/does-not-exist"))
             assert detail["code"] == "unknown_session"

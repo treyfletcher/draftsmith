@@ -21,7 +21,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,7 +38,7 @@ from draftsmith.core.models import (
     WellArchitectedReview,
 )
 from draftsmith.deliverables.cost import SnapshotSource, estimate
-from draftsmith.llm.client import LLMClient, LLMError, LLMResponse
+from draftsmith.llm.client import LLMClient, LLMError, LLMRequest, LLMResponse
 from draftsmith.llm.fixture import FixtureLLMClient, tool_response
 from draftsmith.pricing.snapshot import SnapshotPricingSource
 from draftsmith.stages.provider import DefaultStageProvider
@@ -142,13 +142,45 @@ class TraceEvent:
     llm_calls_so_far: int
 
 
+class CallLog(Protocol):
+    """The one thing :class:`EvalRun` needs of a client: what it was asked.
+
+    A protocol rather than :class:`FixtureLLMClient` because a live replay
+    drives a *real* adapter, and the grading checks read the call log. Typing
+    this field as the fixture client is what let a live run be graded against
+    an empty log — see :class:`_RecordingClient`.
+    """
+
+    calls: list[LLMRequest]
+
+
+class _RecordingClient:
+    """Any :class:`LLMClient`, plus the call log the structural checks read.
+
+    ``run_scenario_live`` originally handed :class:`EvalRun` a fresh, undriven
+    ``FixtureLLMClient`` "for its call log shape", so ``tool_sequence`` was
+    always empty and ``check_stage_sequence`` reported ``tool tail []`` and
+    ``0 interview calls`` for every live run. The assertion those runs make —
+    ``structural_failures(run) == []`` — could therefore never pass. Recording
+    the real client's requests is what makes the grading mean anything.
+    """
+
+    def __init__(self, inner: LLMClient) -> None:
+        self._inner = inner
+        self.calls: list[LLMRequest] = []
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        self.calls.append(request)
+        return self._inner.complete(request)
+
+
 @dataclass
 class EvalRun:
     """Everything a structural assertion might want after a scenario ran."""
 
     scenario: Scenario
     session: Session
-    client: FixtureLLMClient
+    client: CallLog
     vocabulary: DesignVocabulary
     trace: list[TraceEvent] = field(default_factory=list)
 
@@ -224,8 +256,15 @@ def run_scenario(
 # --- Structural checks (R17) -----------------------------------------------------
 
 
-def check_stage_sequence(run: EvalRun) -> list[str]:
-    """INTERVIEW -> SELECTION -> COMPLETE traversed, with the pinned tool order."""
+def check_stage_sequence(run: EvalRun, expect_repair: bool | None = None) -> list[str]:
+    """INTERVIEW -> SELECTION -> COMPLETE traversed, with the pinned tool order.
+
+    ``expect_repair`` defaults to the scenario's own ``expects_repair`` flag.
+    A live replay passes ``False``: needing a repair is a property of the
+    scripted payloads, and a real model that gets the payload right first time
+    must not be graded as a failure (R18).
+    """
+    repair = run.scenario.expects_repair if expect_repair is None else expect_repair
     failures: list[str] = []
     if run.stage_sequence != [StageId.INTERVIEW, StageId.SELECTION, StageId.COMPLETE]:
         failures.append(f"stage sequence {[s.value for s in run.stage_sequence]}")
@@ -233,7 +272,7 @@ def check_stage_sequence(run: EvalRun) -> list[str]:
     interview_calls = len([t for t in tools if t == "interview_turn"])
     tail = [t for t in tools if t != "interview_turn"]
     expected_tail = ["candidate_set", "selection", "final_design"]
-    if run.scenario.expects_repair:
+    if repair:
         # The pinned order with exactly one stage repeated immediately (the R4
         # repair is a second call to the same stage): dropping one adjacent
         # duplicate must yield the expected tail. A set comparison here would
@@ -310,17 +349,52 @@ def check_forced_complete(run: EvalRun) -> list[str]:
 
 
 def structural_failures(run: EvalRun, source: SnapshotSource | None = None) -> list[str]:
-    """Every R17 structural check in one call; empty means the scenario passed."""
+    """Every R17 structural check in one call; empty means the scenario passed.
+
+    The offline grade: it holds the run to the scripted scenario's own
+    expectations as well. :func:`provider_independent_failures` is the subset a
+    live replay can fairly be graded on.
+    """
+    failures = provider_independent_failures(run, source, expect_repair=None)
+    if run.scenario.expects_forced_complete:
+        failures += check_forced_complete(run)
+    return failures
+
+
+def provider_independent_failures(
+    run: EvalRun,
+    source: SnapshotSource | None = None,
+    *,
+    expect_repair: bool | None = False,
+) -> list[str]:
+    """The R17 checks that hold for *any* competent model, not just the script.
+
+    :func:`structural_failures` is the offline grade, and it is stricter in one
+    way that only makes sense against a script: ``expects_forced_complete``
+    demands the R11 cap was hit after exactly eight turns, and
+    ``expects_repair`` (inside :func:`check_stage_sequence`) demands the model
+    returned an invalid payload once. Both are properties the *fixture* was
+    written to produce. A real provider that answers well on the first attempt,
+    or that finishes the interview in four turns, is behaving correctly and
+    would fail them — so a live replay grades on this subset instead (R18).
+
+    What is still asserted is everything a live run can honestly be held to:
+    the stage sequence, the pinned tool order, the interview-call bounds, the
+    candidate count, the closed component-kind union, a region the snapshot
+    knows, all five pillars, and every component either priced or explicitly
+    unpriced.
+
+    ``expect_repair`` is forwarded to :func:`check_stage_sequence`; ``None``
+    means "use the scenario's own flag", which is what the offline grade wants.
+    """
     src = source if source is not None else default_source()
     failures: list[str] = []
-    failures += check_stage_sequence(run)
+    failures += check_stage_sequence(run, expect_repair=expect_repair)
     failures += check_candidate_count(run)
     failures += check_kinds_closed(run)
     failures += check_region_in_snapshot(run, src)
     failures += check_five_pillars(run)
     failures += check_every_component_priced_or_unpriced(run, src)
-    if run.scenario.expects_forced_complete:
-        failures += check_forced_complete(run)
     return failures
 
 
@@ -335,13 +409,69 @@ def live_evals_enabled() -> bool:
 
 
 def live_skip_reason() -> str | None:
-    """Why a live replay would skip, naming the gate; ``None`` when it may run."""
+    """Why a live replay would skip on the *gate*; ``None`` when the gate is open.
+
+    Provider selection is a separate condition — see
+    :func:`live_client_or_skip_reason`, which checks this first and then the
+    R43 wiring.
+    """
     if os.environ.get(LIVE_EVALS_ENV) != "1":
         return f"live evals are gated behind {LIVE_EVALS_ENV}=1"
     if not any(os.environ.get(var) for var in PROVIDER_CREDENTIAL_VARS):
         names = ", ".join(PROVIDER_CREDENTIAL_VARS)
         return f"{LIVE_EVALS_ENV}=1 but no provider credentials set ({names})"
     return None
+
+
+def live_client() -> LLMClient:
+    """Build the real adapter ``DRAFTSMITH_PROVIDER`` selects (R18, R43).
+
+    The harness keeps no provider knowledge of its own: it asks the web layer's
+    R43 wiring, which is the one place in the project that maps environment to
+    adapter, so a live replay talks to exactly the provider a served draftsmith
+    would. Imported inside the function so the offline harness never imports
+    ``web`` or an adapter.
+
+    Raises:
+        ProviderConfigError: the provider, model id, SDK or credentials are
+            missing — the same sanitized one-line failure a real startup gives.
+    """
+    from draftsmith.web.provider import build_llm_client
+
+    return build_llm_client()
+
+
+def live_client_or_skip_reason() -> tuple[LLMClient | None, str | None]:
+    """The live client, or the reason a live replay must skip (R18).
+
+    Exactly one half is ``None``. The gate is checked in order: the
+    ``DRAFTSMITH_LIVE_EVALS`` flag and credentials first (:func:`live_skip_reason`),
+    then the provider selection — ``fixture`` is the default and is *not* a live
+    provider, so it skips rather than silently replaying against the offline
+    demo client — and finally the adapter build, whose own failure message names
+    what is missing.
+    """
+    reason = live_skip_reason()
+    if reason is not None:
+        return None, reason
+
+    from draftsmith.web.provider import (
+        DEFAULT_PROVIDER,
+        PROVIDER_ENV,
+        ProviderConfigError,
+        resolve_provider,
+    )
+
+    try:
+        provider = resolve_provider(os.environ)
+        if provider == DEFAULT_PROVIDER:
+            return None, (
+                f"{PROVIDER_ENV} selects the offline demo client; set it to a real "
+                "provider for a live replay"
+            )
+        return live_client(), None
+    except ProviderConfigError as exc:
+        return None, exc.message
 
 
 def run_scenario_live(
@@ -355,15 +485,16 @@ def run_scenario_live(
     The scripted LLM payloads are ignored; the user's answers drive the
     interview until the model completes it or the R11 cap does, and the first
     candidate the model proposed is selected (real ids differ from the
-    script's). Requires an increment-5 adapter as ``client``; the harness
-    itself has no provider dependency.
+    script's). Pass :func:`live_client` for ``client``; the harness itself has
+    no provider dependency, and :func:`structural_failures` grades the result
+    exactly as it grades an offline run.
     """
     if not isinstance(scenario, Scenario):
         scenario = load_scenario(scenario)
     src = source if source is not None else default_source()
     vocabulary = vocabulary_from_source(src)
-    recorder = FixtureLLMClient()  # only used for its call log shape; not driven
-    engine = Engine(client, DefaultStageProvider(vocabulary))
+    recorder = _RecordingClient(client)
+    engine = Engine(recorder, DefaultStageProvider(vocabulary))
     run = EvalRun(scenario=scenario, session=Session(session_id=scenario.session_id),
                   client=recorder, vocabulary=vocabulary)
     answers = list(user_answers) if user_answers is not None else [
