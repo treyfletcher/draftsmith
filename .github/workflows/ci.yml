@@ -1,0 +1,45 @@
+# CI: ruff, strict mypy, pytest with coverage on 3.11/3.12.
+# R45: the suite runs with no network and no credentials — the test step unsets
+# every AWS_* variable and ANTHROPIC_API_KEY, and always deselects the
+# `live_eval` marker (R18) so provider replays never run here.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: python -m ruff check .
+      - name: Type-check (mypy)
+        run: python -m mypy
+      - name: Tests (no credentials, no network — R45)
+        run: |
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+              -u AWS_SESSION_TOKEN -u AWS_DEFAULT_REGION -u AWS_REGION \
+              -u AWS_PROFILE -u ANTHROPIC_API_KEY \
+              python -m pytest -m "not live_eval" \
+              --cov=draftsmith --cov-report=term-missing
+
+  # Placeholder for the non-blocking Terraform check (R30) that lands with the
+  # deliverables increment: `terraform fmt -check` and `terraform validate` on
+  # rendered fixture skeletons, allowed to fail without failing the workflow.
+  terraform:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - run: echo "terraform fmt/validate job arrives with the deliverables increment (R30)"
