@@ -16,8 +16,9 @@ how it was built is in [`docs/CASE-STUDY.md`](docs/CASE-STUDY.md).
 ## Quickstart — no API keys, no AWS account
 
 The default provider is a built-in demo model. It contacts nothing, needs no
-credentials, and always proposes the same sample architecture, which is enough
-to see the whole pipeline end to end.
+credentials, and always offers the same two sample architectures — a classic
+three-tier design and a serverless one — which is enough to see the whole
+pipeline end to end.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e .
@@ -29,7 +30,11 @@ one of the two candidate architectures, and download the three files.
 
 The demo model does not read your answers — it says so, in the transcript and
 in the documents it produces, so a demo artifact can never be mistaken for a
-real one. For a design of *your* system, point draftsmith at a real provider.
+real one. It *does* honour your choice: pick the serverless option and the
+design, the cost estimate and the Terraform are the serverless sample; pick
+three-tier and they are the three-tier one. The sizes and request volumes in
+either are fixed illustrative figures. For a design of *your* system, point
+draftsmith at a real provider.
 
 ## Running against a real provider
 
@@ -192,6 +197,31 @@ SDK installed** — CI enforces exactly that, scrubbing `AWS_*` and
 `ANTHROPIC_API_KEY` before pytest and always deselecting the `live_eval`
 marker. The fixture client is pure Python, so a test that tried to reach the
 network would fail rather than quietly succeed.
+
+### The second tree: `tests_browser/`
+
+`tests/` drives the API through FastAPI's `TestClient`. It never loads the chat
+page, never applies the stylesheet and never runs `app.js` — so it could not
+see that `.spinner { display: flex }` was overriding the `hidden` attribute the
+script sets, which left the spinner on screen while idle and the answer box
+live after the interview had ended. The page's behaviour is tested in a real
+engine instead:
+
+```bash
+.venv/bin/pip install playwright && .venv/bin/playwright install chromium
+.venv/bin/python -m pytest tests_browser
+```
+
+It is a separate tree with its own blocking CI job, not a marker, because the
+offline suite must pass with only the `dev` extra installed. That job deselects
+nothing, and `tests/test_browser_suite_wiring.py` fails the offline suite if
+the job or the tree is removed or narrowed.
+
+One thing to know before adding to it: the page is served with
+`default-src 'self'`, which forbids in-page `eval`, and Playwright's
+`wait_for_function` polls by evaluating in the page. It appears to work when
+its condition is already true on the first look and fails otherwise. Wait with
+`expect(locator)` instead.
 
 Optional live replays of the eval scenarios against a real provider run only
 when `DRAFTSMITH_LIVE_EVALS=1`, credentials are present and

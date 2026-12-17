@@ -166,11 +166,45 @@ strict `xfail`s naming a bug. A published claim that no test can check is a
 claim nobody is checking, and a case study about verification gates has no
 business being the one document exempt from them.
 
+## What running it found, after v1.0.0
+
+The sentence above — *none were found by running the app* — was true when it
+was written and is the reason this section exists. Every one of those twenty
+defects came from a gate, because during the build nobody ran the app: the
+suite drives the API through a test client, and the tests were green. Three
+months after the tag, the quickstart was run in a browser for the first time
+and three defects turned up in a few minutes.
+
+| Found by | Defect | Why the suite could not see it |
+|---|---|---|
+| Running it | The "Working…" spinner was on screen at every stage, idle included | `app.js` set `hidden` correctly; `.spinner { display: flex }` overrode the browser's `[hidden]` rule. No test loaded the stylesheet |
+| Running it | The answer box stayed live after the interview ended, so the page could send a message the server answers with 409 | The same CSS rule, on `.composer`. The server was right, and the API tests asserted exactly that — on the server |
+| Running it | The demo offered two architectures and designed the same one whichever was chosen, while its own rationale said the choice "is carried through to the design" | The quickstart test picked the second candidate and asserted that three non-empty files came back |
+
+The first two are one missing *kind* of check: nothing executed the page.
+`tests_browser/` now does, in its own blocking CI job, asserting on computed
+styles rather than on what the script intended. The third is the project's
+characteristic defect once more — a check that reports green while unable to
+fail — in a fixture rather than a test: the demo satisfied every contract the
+SELECTION stage has while erasing the one distinction the stage exists to
+carry. Its tests now assert on what the choice changes: the components, the
+Terraform resources and the cost.
+
+Two smaller things the fix turned up are worth recording because they are the
+same shape again. The first draft of the browser tests waited with
+`wait_for_function`, which polls by evaluating inside the page; the page's own
+`default-src 'self'` policy forbids that, so those waits only passed when the
+condition was already true on the first look. And the suite's own
+`importorskip` scan was a text match that could not tell a call from a
+mention — it flagged a module for listing the word among the things it
+forbids. It reads the syntax tree now.
+
 ## By the numbers
 
-Measured at the tip of `feature/ds-i5`, the fifth and final increment — every
-figure below is reproducible from that commit, and the test suite asserts the
-two that drift.
+Measured at the tip of `feature/ds-i5`, the fifth and final increment, except
+the test count, which the suite asserts against the repository and which has
+grown since: it was 2,460 at v1.0.0, and the rest arrived with the
+post-release fixes described above.
 
 ~5,650 lines of Python plus ~950 lines of prompts, pricing data and frontend,
 guarded by ~15,400 lines of tests: **2,507 tests, running offline and
