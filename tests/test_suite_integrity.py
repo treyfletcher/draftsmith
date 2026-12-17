@@ -111,6 +111,48 @@ def test_the_hcl_parser_is_a_declared_dependency_not_an_optional_one() -> None:
     __import__("hcl2")  # importable in any environment that installed `.[dev]`
 
 
+def calls_importorskip_at_import_time(source: str) -> bool:
+    """True when importing the module would execute an ``importorskip`` call.
+
+    Read from the syntax tree, not the text. The previous line scan matched the
+    word anywhere on an unindented line, so it could not tell a call from a
+    mention: a module that listed "importorskip" among the things it forbids
+    was reported as gating itself on one. Function bodies are not descended
+    into — a call there is a per-test skip and stays visible in the totals —
+    but class bodies are, because they run at import.
+    """
+
+    def executed_at_import(node: ast.AST) -> bool:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            return False
+        if isinstance(node, ast.Call):
+            target = node.func
+            name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+            if name == "importorskip":
+                return True
+        return any(executed_at_import(child) for child in ast.iter_child_nodes(node))
+
+    return any(executed_at_import(statement) for statement in ast.parse(source).body)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('import pytest\nhcl2 = pytest.importorskip("hcl2")\n', True),
+        ('from pytest import importorskip\nhcl2 = importorskip("hcl2")\n', True),
+        ('import pytest\nclass T:\n    hcl2 = pytest.importorskip("hcl2")\n', True),
+        ('import pytest\nif True:\n    pytest.importorskip("hcl2")\n', True),
+        ('import pytest\ndef test_a():\n    pytest.importorskip("hcl2")\n', False),
+        ('FORBIDDEN = {"skip", "importorskip"}\n', False),
+        ('"""This module never uses importorskip."""\nX = 1  # importorskip\n', False),
+    ],
+)
+def test_the_importorskip_scan_tells_a_call_from_a_mention(source: str, expected: bool) -> None:
+    """Both arms: it must still catch every import-time call, which is the
+    failure it exists for, and it must not report a string or a comment."""
+    assert calls_importorskip_at_import_time(source) is expected
+
+
 def test_no_other_test_module_hides_behind_an_optional_import() -> None:
     """If a future module adds a module-level ``importorskip``, it must be
     registered above so the canary covers it too."""
@@ -119,16 +161,8 @@ def test_no_other_test_module_hides_behind_an_optional_import() -> None:
         relative = path.relative_to(REPO_ROOT).as_posix()
         if relative in GATED_MODULES or path.name == Path(__file__).name:
             continue
-        source = path.read_text(encoding="utf-8")
-        for line in source.splitlines():
-            stripped = line.strip()
-            # Module level only: an importorskip inside a function is a
-            # per-test skip and stays visible in the totals.
-            if line.startswith(("import ", "from ")) or not line[:1].strip():
-                continue
-            if "importorskip" in stripped and not line.startswith(" "):
-                unregistered.append(relative)
-                break
+        if calls_importorskip_at_import_time(path.read_text(encoding="utf-8")):
+            unregistered.append(relative)
     assert unregistered == [], (
         f"these modules gate themselves on an optional import without a canary: "
         f"{unregistered}"
