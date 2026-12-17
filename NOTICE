@@ -1,0 +1,33 @@
+draftsmith vendors pricing code and data from spend-sentinel (R19).
+
+Source project:  spend-sentinel (Terraform drift & cost sentinel)
+Source location: /home/claude/spend-sentinel (branch feature/live-pricing)
+Source commit:   f75e5199721a9bbc4038920b8794857c08e2e31b (2026-08-28); the vendored
+                 files were last changed in 355c846e295e1f8e5fc0099d4a9d3207b9d07196
+                 (2026-08-27, "feat(T3): pricing source, bundled snapshot, cost
+                 estimator (R4-R7)")
+Vendored on:     2026-09-02
+
+Files:
+- draftsmith/pricing/source.py
+    Copied VERBATIM from spend_sentinel/pricing/source.py (the PricingSource
+    protocol).
+- draftsmith/pricing/snapshot.py
+    Vendored from spend_sentinel/pricing/snapshot.py. Changes: package/resource
+    paths adjusted to `draftsmith.pricing` / `data/pricing_snapshot.json`;
+    docstrings updated; ONE method added — `SnapshotPricingSource.price_keys(region,
+    service_key)` — so the R8 prompt vocabulary can be enumerated from the
+    snapshot tables. No behavior of the copied members changed.
+- draftsmith/pricing/data/pricing_snapshot.json
+    Vendored from spend_sentinel/data/pricing_snapshot.json (meta.version
+    2026.08.0, snapshot_date 2026-08-27). Every spend-sentinel table and key is
+    kept verbatim (aws_instance, aws_ebs_volume, aws_db_instance.instance,
+    aws_db_instance.storage, aws_nat_gateway, aws_lb in us-east-1, us-west-2,
+    eu-west-1). draftsmith EXTENDS it (R20) with five serverless tables in every
+    region — aws_lambda, aws_dynamodb, aws_s3, aws_sqs, aws_cloudwatch — ten
+    service_key/price_key pairs in total, curated from public AWS pricing pages
+    listed in meta.sources; meta.version bumped to 2026.09.0, snapshot_date to
+    2026-09-02, and the file is emitted with sorted keys for byte-stability.
+
+spend-sentinel is not a package dependency of draftsmith; nothing at runtime
+imports it. spend-sentinel is MIT-licensed (see its pyproject.toml).

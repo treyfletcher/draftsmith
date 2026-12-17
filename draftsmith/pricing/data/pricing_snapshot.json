@@ -1,0 +1,247 @@
+{
+  "meta": {
+    "notes": [
+      "Hand-curated snapshot; values are on-demand USD rates and will lag the live pricing pages.",
+      "aws_instance: Linux, shared tenancy, on-demand hourly only.",
+      "aws_ebs_volume: per-GB-month only; provisioned IOPS/throughput charges are not priced (documented limitation).",
+      "aws_db_instance: single-AZ on-demand hourly per engine:instance_class (doubled by the estimator for multi_az) plus per-GB-month storage; I/O and backup charges are not priced.",
+      "aws_nat_gateway: hourly only; data-processing charges are not priced (documented limitation).",
+      "aws_lb: hourly only per load_balancer_type; LCU charges are not priced (documented limitation).",
+      "Vendored from spend-sentinel (see repo-root NOTICE); the spend-sentinel tables above are kept verbatim.",
+      "draftsmith extension (R20): aws_lambda (gb_second, requests_per_million), aws_dynamodb on-demand (read_per_million, write_per_million, storage_gb_month), aws_s3 Standard first tier (standard_gb_month), aws_sqs (standard_per_million, fifo_per_million), aws_cloudwatch Logs (logs_ingested_gb, logs_storage_gb_month) in every region.",
+      "Free tiers are ignored everywhere; S3 requests/transfer, NAT data processing, LCUs, provisioned-capacity DynamoDB and CloudWatch usage beyond Logs are not priced.",
+      "aws_cloudwatch ships for forward-compatibility only; no v1 component kind maps to it (spec A1)."
+    ],
+    "snapshot_date": "2026-09-02",
+    "sources": [
+      "https://aws.amazon.com/ec2/pricing/on-demand/",
+      "https://aws.amazon.com/ebs/pricing/",
+      "https://aws.amazon.com/rds/postgresql/pricing/",
+      "https://aws.amazon.com/rds/mysql/pricing/",
+      "https://aws.amazon.com/vpc/pricing/",
+      "https://aws.amazon.com/elasticloadbalancing/pricing/",
+      "https://aws.amazon.com/lambda/pricing/",
+      "https://aws.amazon.com/dynamodb/pricing/on-demand/",
+      "https://aws.amazon.com/s3/pricing/",
+      "https://aws.amazon.com/sqs/pricing/",
+      "https://aws.amazon.com/cloudwatch/pricing/",
+      "https://aws.amazon.com/blogs/database/new-amazon-dynamodb-lowers-pricing-for-on-demand-throughput-and-global-tables/ (Nov 2024: on-demand request rates cut 50%; read/write_per_million updated accordingly, storage unchanged)"
+    ],
+    "version": "2026.09.0"
+  },
+  "regions": {
+    "eu-west-1": {
+      "aws_cloudwatch": {
+        "logs_ingested_gb": "0.57",
+        "logs_storage_gb_month": "0.03"
+      },
+      "aws_db_instance.instance": {
+        "mysql:db.m5.large": "0.19",
+        "mysql:db.r5.large": "0.265",
+        "mysql:db.t3.large": "0.152",
+        "mysql:db.t3.medium": "0.076",
+        "mysql:db.t3.micro": "0.019",
+        "mysql:db.t3.small": "0.038",
+        "postgres:db.m5.large": "0.197",
+        "postgres:db.r5.large": "0.28",
+        "postgres:db.t3.large": "0.16",
+        "postgres:db.t3.medium": "0.0792",
+        "postgres:db.t3.micro": "0.0198",
+        "postgres:db.t3.small": "0.0396"
+      },
+      "aws_db_instance.storage": {
+        "gp2": "0.127",
+        "gp3": "0.127",
+        "io1": "0.138",
+        "standard": "0.11"
+      },
+      "aws_dynamodb": {
+        "read_per_million": "0.1415",
+        "storage_gb_month": "0.283",
+        "write_per_million": "0.70675"
+      },
+      "aws_ebs_volume": {
+        "gp2": "0.11",
+        "gp3": "0.088",
+        "io1": "0.138",
+        "io2": "0.138",
+        "st1": "0.05",
+        "standard": "0.055"
+      },
+      "aws_instance": {
+        "c5.large": "0.096",
+        "m5.large": "0.107",
+        "m5.xlarge": "0.214",
+        "m6i.large": "0.107",
+        "r5.large": "0.141",
+        "t2.micro": "0.0126",
+        "t3.2xlarge": "0.3648",
+        "t3.large": "0.0912",
+        "t3.medium": "0.0456",
+        "t3.micro": "0.0114",
+        "t3.small": "0.0228",
+        "t3.xlarge": "0.1824"
+      },
+      "aws_lambda": {
+        "gb_second": "0.0000166667",
+        "requests_per_million": "0.20"
+      },
+      "aws_lb": {
+        "application": "0.0252",
+        "network": "0.0252"
+      },
+      "aws_nat_gateway": {
+        "hourly": "0.048"
+      },
+      "aws_s3": {
+        "standard_gb_month": "0.023"
+      },
+      "aws_sqs": {
+        "fifo_per_million": "0.50",
+        "standard_per_million": "0.40"
+      }
+    },
+    "us-east-1": {
+      "aws_cloudwatch": {
+        "logs_ingested_gb": "0.50",
+        "logs_storage_gb_month": "0.03"
+      },
+      "aws_db_instance.instance": {
+        "mysql:db.m5.large": "0.171",
+        "mysql:db.r5.large": "0.24",
+        "mysql:db.t3.large": "0.136",
+        "mysql:db.t3.medium": "0.068",
+        "mysql:db.t3.micro": "0.017",
+        "mysql:db.t3.small": "0.034",
+        "postgres:db.m5.large": "0.178",
+        "postgres:db.r5.large": "0.25",
+        "postgres:db.t3.large": "0.145",
+        "postgres:db.t3.medium": "0.072",
+        "postgres:db.t3.micro": "0.018",
+        "postgres:db.t3.small": "0.036"
+      },
+      "aws_db_instance.storage": {
+        "gp2": "0.115",
+        "gp3": "0.115",
+        "io1": "0.125",
+        "standard": "0.10"
+      },
+      "aws_dynamodb": {
+        "read_per_million": "0.125",
+        "storage_gb_month": "0.25",
+        "write_per_million": "0.625"
+      },
+      "aws_ebs_volume": {
+        "gp2": "0.10",
+        "gp3": "0.08",
+        "io1": "0.125",
+        "io2": "0.125",
+        "st1": "0.045",
+        "standard": "0.05"
+      },
+      "aws_instance": {
+        "c5.large": "0.085",
+        "m5.large": "0.096",
+        "m5.xlarge": "0.192",
+        "m6i.large": "0.096",
+        "r5.large": "0.126",
+        "t2.micro": "0.0116",
+        "t3.2xlarge": "0.3328",
+        "t3.large": "0.0832",
+        "t3.medium": "0.0416",
+        "t3.micro": "0.0104",
+        "t3.small": "0.0208",
+        "t3.xlarge": "0.1664"
+      },
+      "aws_lambda": {
+        "gb_second": "0.0000166667",
+        "requests_per_million": "0.20"
+      },
+      "aws_lb": {
+        "application": "0.0225",
+        "network": "0.0225"
+      },
+      "aws_nat_gateway": {
+        "hourly": "0.045"
+      },
+      "aws_s3": {
+        "standard_gb_month": "0.023"
+      },
+      "aws_sqs": {
+        "fifo_per_million": "0.50",
+        "standard_per_million": "0.40"
+      }
+    },
+    "us-west-2": {
+      "aws_cloudwatch": {
+        "logs_ingested_gb": "0.50",
+        "logs_storage_gb_month": "0.03"
+      },
+      "aws_db_instance.instance": {
+        "mysql:db.m5.large": "0.171",
+        "mysql:db.r5.large": "0.24",
+        "mysql:db.t3.large": "0.136",
+        "mysql:db.t3.medium": "0.068",
+        "mysql:db.t3.micro": "0.017",
+        "mysql:db.t3.small": "0.034",
+        "postgres:db.m5.large": "0.178",
+        "postgres:db.r5.large": "0.25",
+        "postgres:db.t3.large": "0.145",
+        "postgres:db.t3.medium": "0.072",
+        "postgres:db.t3.micro": "0.018",
+        "postgres:db.t3.small": "0.036"
+      },
+      "aws_db_instance.storage": {
+        "gp2": "0.115",
+        "gp3": "0.115",
+        "io1": "0.125",
+        "standard": "0.10"
+      },
+      "aws_dynamodb": {
+        "read_per_million": "0.125",
+        "storage_gb_month": "0.25",
+        "write_per_million": "0.625"
+      },
+      "aws_ebs_volume": {
+        "gp2": "0.10",
+        "gp3": "0.08",
+        "io1": "0.125",
+        "io2": "0.125",
+        "st1": "0.045",
+        "standard": "0.05"
+      },
+      "aws_instance": {
+        "c5.large": "0.085",
+        "m5.large": "0.096",
+        "m5.xlarge": "0.192",
+        "m6i.large": "0.096",
+        "r5.large": "0.126",
+        "t2.micro": "0.0116",
+        "t3.2xlarge": "0.3328",
+        "t3.large": "0.0832",
+        "t3.medium": "0.0416",
+        "t3.micro": "0.0104",
+        "t3.small": "0.0208",
+        "t3.xlarge": "0.1664"
+      },
+      "aws_lambda": {
+        "gb_second": "0.0000166667",
+        "requests_per_million": "0.20"
+      },
+      "aws_lb": {
+        "application": "0.0225",
+        "network": "0.0225"
+      },
+      "aws_nat_gateway": {
+        "hourly": "0.045"
+      },
+      "aws_s3": {
+        "standard_gb_month": "0.023"
+      },
+      "aws_sqs": {
+        "fifo_per_million": "0.50",
+        "standard_per_million": "0.40"
+      }
+    }
+  }
+}

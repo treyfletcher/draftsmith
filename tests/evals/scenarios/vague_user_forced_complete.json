@@ -1,0 +1,171 @@
+{
+  "name": "vague_user_forced_complete",
+  "description": "R17 (c): a vague user who never lets the interview complete; the 8th turn is force-completed by the R11 cap and no region is ever established (A11).",
+  "session_id": "eval-vague",
+  "expects_forced_complete": true,
+  "interview": [
+    {
+      "turn": {
+        "notes": [],
+        "assumptions": [],
+        "question": "What are you trying to build?",
+        "complete": false
+      },
+      "user_message": "Something for my business."
+    },
+    {
+      "turn": {
+        "notes": [
+          "User wants a system for their business"
+        ],
+        "assumptions": [],
+        "question": "Could you describe what the system should do for your users?",
+        "complete": false
+      },
+      "user_message": "It needs to be online and handle customers."
+    },
+    {
+      "turn": {
+        "notes": [
+          "System must be online and serve customers"
+        ],
+        "assumptions": [],
+        "question": "What will customers do with it — browse, buy, upload, message?",
+        "complete": false
+      },
+      "user_message": "Mostly look things up, I think."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Customers primarily look up information"
+        ],
+        "assumptions": [],
+        "question": "Roughly how many customers will use it, and how often?",
+        "complete": false
+      },
+      "user_message": "Not sure yet, could be a lot."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Customer volume is unknown"
+        ],
+        "assumptions": [],
+        "question": "Do you have a preferred AWS region, or where are most customers located?",
+        "complete": false
+      },
+      "user_message": "No idea, wherever is cheapest."
+    },
+    {
+      "turn": {
+        "notes": [
+          "No region preference; user wants the cheapest option"
+        ],
+        "assumptions": [],
+        "question": "How much data will the system store, and does any of it need to be kept private?",
+        "complete": false
+      },
+      "user_message": "Some product info. Nothing secret."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Stores product information; no sensitive data"
+        ],
+        "assumptions": [],
+        "question": "How important is it that the system stays up, and is there a budget?",
+        "complete": false
+      },
+      "user_message": "It should mostly work. Cheap is good."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Availability expectations are informal",
+          "Budget: as cheap as possible"
+        ],
+        "assumptions": [],
+        "question": "Would you like the system to send notifications to customers?",
+        "complete": false
+      }
+    }
+  ],
+  "candidates": {
+    "options": [
+      {
+        "id": "static-site",
+        "title": "Static site with a lookup API",
+        "summary": "Product information served from S3 as a static site, with a small Lambda-backed API over DynamoDB for lookups.",
+        "tradeoffs": [
+          "Dynamic features later will need re-architecture"
+        ]
+      },
+      {
+        "id": "small-server",
+        "title": "Single small web server",
+        "summary": "One t3.micro EC2 instance running a conventional web app with a local database on EBS.",
+        "tradeoffs": [
+          "No redundancy: an instance failure takes the site down",
+          "Manual scaling if traffic grows"
+        ]
+      }
+    ]
+  },
+  "candidate_id": "static-site",
+  "selection": {
+    "candidate_id": "static-site",
+    "rationale": "With unknown volumes, no sensitive data, and cost as the main concern, a static site plus a tiny serverless lookup API costs almost nothing at low traffic and scales automatically if the customer base turns out to be large."
+  },
+  "design": {
+    "title": "Product lookup site",
+    "overview": "S3 serves the static product pages; a Lambda function answers lookup requests from a DynamoDB table. Usage volumes were never established, so usage estimates are left null.",
+    "region": "us-east-1",
+    "components": [
+      {
+        "kind": "s3_bucket",
+        "name": "site bucket",
+        "summary": "Static pages and product images",
+        "est_storage_gb": null
+      },
+      {
+        "kind": "lambda_function",
+        "name": "lookup api",
+        "summary": "Answers product lookups",
+        "memory_mb": 256,
+        "est_invocations_per_month": null,
+        "avg_duration_ms": null
+      },
+      {
+        "kind": "dynamodb_table",
+        "name": "products",
+        "summary": "Product information",
+        "est_reads_per_month": null,
+        "est_writes_per_month": null,
+        "est_storage_gb": null
+      }
+    ],
+    "well_architected": {
+      "operational_excellence": {
+        "notes": "Deploy from infrastructure as code; content updates are S3 uploads.",
+        "risks": []
+      },
+      "security": {
+        "notes": "The bucket serves only public product data; the API is read-only.",
+        "risks": []
+      },
+      "reliability": {
+        "notes": "Fully managed services with no single instance to fail.",
+        "risks": []
+      },
+      "performance_efficiency": {
+        "notes": "Static content and on-demand DynamoDB need no capacity planning.",
+        "risks": []
+      },
+      "cost_optimization": {
+        "notes": "Near-zero cost at low traffic; costs are usage-dependent and were not established.",
+        "risks": []
+      }
+    }
+  }
+}

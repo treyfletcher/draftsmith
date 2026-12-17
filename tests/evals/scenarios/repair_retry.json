@@ -1,0 +1,181 @@
+{
+  "name": "repair_retry",
+  "description": "R17 (d): the three-tier scenario where the CANDIDATES stage first returns an invalid payload (a single option) and succeeds on the R4 repair attempt.",
+  "session_id": "eval-repair",
+  "interview": [
+    {
+      "turn": {
+        "notes": [],
+        "assumptions": [],
+        "question": "What does the system do, and who uses it?",
+        "complete": false
+      },
+      "user_message": "An internal order-management web app for about 200 staff across two offices."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Internal order-management web application",
+          "About 200 staff users in two offices"
+        ],
+        "assumptions": [],
+        "question": "Roughly how much traffic and data should it handle, and where are your users?",
+        "complete": false
+      },
+      "user_message": "Maybe 50 requests per second at peak, a few gigabytes of order data growing slowly. Everyone is in the US, so us-east-1 is fine."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Peak load around 50 requests per second",
+          "Order data is a few GB and grows slowly"
+        ],
+        "assumptions": [
+          "Target region is us-east-1 as the user suggested"
+        ],
+        "question": "What availability do you need, and is there a budget ceiling?",
+        "complete": false,
+        "region": "us-east-1"
+      },
+      "user_message": "It should survive a single AZ failure; the database must not lose orders. Budget is a few hundred dollars a month."
+    },
+    {
+      "turn": {
+        "notes": [
+          "Must tolerate a single-AZ failure",
+          "Database durability is required (no lost orders)",
+          "Budget of a few hundred USD per month"
+        ],
+        "assumptions": [
+          "No compliance regime beyond standard internal controls"
+        ],
+        "question": null,
+        "complete": true
+      }
+    }
+  ],
+  "candidates": [
+    {
+      "options": [
+        {
+          "id": "three-tier",
+          "title": "Classic three-tier on EC2 and RDS",
+          "summary": "An Application Load Balancer fronts an Auto Scaling group of EC2 web/app servers in private subnets, backed by a Multi-AZ PostgreSQL RDS instance; NAT gateways give the instances outbound access.",
+          "tradeoffs": [
+            "You operate and patch the EC2 fleet yourself",
+            "Baseline cost is paid even at low traffic"
+          ]
+        }
+      ]
+    },
+    {
+      "options": [
+        {
+          "id": "three-tier",
+          "title": "Classic three-tier on EC2 and RDS",
+          "summary": "An Application Load Balancer fronts an Auto Scaling group of EC2 web/app servers in private subnets, backed by a Multi-AZ PostgreSQL RDS instance; NAT gateways give the instances outbound access.",
+          "tradeoffs": [
+            "You operate and patch the EC2 fleet yourself",
+            "Baseline cost is paid even at low traffic"
+          ]
+        },
+        {
+          "id": "containers-ecs",
+          "title": "Containers on ECS Fargate",
+          "summary": "The same tiers, but the application runs as Fargate tasks behind an ALB, removing instance management while keeping RDS for the relational data.",
+          "tradeoffs": [
+            "Requires containerising the application",
+            "Fargate per-vCPU pricing exceeds equivalent EC2 at steady load"
+          ]
+        },
+        {
+          "id": "serverless-api",
+          "title": "Serverless API with Aurora Serverless",
+          "summary": "API Gateway and Lambda serve requests with Aurora Serverless v2 as the database, scaling to zero between bursts.",
+          "tradeoffs": [
+            "Cold starts add latency to infrequent requests",
+            "A relational workload on Lambda needs connection pooling via RDS Proxy"
+          ]
+        }
+      ]
+    }
+  ],
+  "candidate_id": "three-tier",
+  "selection": {
+    "candidate_id": "three-tier",
+    "rationale": "A predictable 50 rps internal workload with a hard durability requirement fits the classic tier layout: a Multi-AZ RDS instance covers the single-AZ failure and durability needs, and a small EC2 fleet behind an ALB keeps the cost within a few hundred dollars. Watch the NAT gateway and instance baseline — they are paid around the clock."
+  },
+  "design": {
+    "title": "Order-management three-tier web application",
+    "overview": "An Application Load Balancer in public subnets forwards to two t3.medium EC2 instances in private subnets across two AZs. Orders live in a Multi-AZ PostgreSQL RDS instance on gp3 storage. Two NAT gateways provide outbound access for patching.",
+    "region": "us-east-1",
+    "components": [
+      {
+        "kind": "load_balancer",
+        "name": "public ALB",
+        "summary": "Terminates HTTPS and spreads traffic across the web tier",
+        "lb_type": "application"
+      },
+      {
+        "kind": "ec2_instance",
+        "name": "web tier",
+        "summary": "Two app servers, one per AZ",
+        "instance_type": "t3.medium",
+        "count": 2
+      },
+      {
+        "kind": "ebs_volume",
+        "name": "web root volumes",
+        "summary": "Root volume per instance",
+        "volume_type": "gp3",
+        "size_gb": 30,
+        "count": 2
+      },
+      {
+        "kind": "rds_instance",
+        "name": "orders database",
+        "summary": "Multi-AZ PostgreSQL holding all orders",
+        "engine": "postgres",
+        "instance_class": "db.t3.medium",
+        "multi_az": true,
+        "storage_type": "gp3",
+        "allocated_storage_gb": 100
+      },
+      {
+        "kind": "nat_gateway",
+        "name": "egress NAT",
+        "summary": "Outbound access for the private subnets, one per AZ",
+        "count": 2
+      },
+      {
+        "kind": "s3_bucket",
+        "name": "order attachments",
+        "summary": "Uploaded documents attached to orders",
+        "est_storage_gb": 50
+      }
+    ],
+    "well_architected": {
+      "operational_excellence": {
+        "notes": "Deploy with infrastructure as code and roll instances one AZ at a time.",
+        "risks": []
+      },
+      "security": {
+        "notes": "Instances and the database sit in private subnets; only the ALB is public.",
+        "risks": []
+      },
+      "reliability": {
+        "notes": "Multi-AZ RDS and instances in two AZs survive a single-AZ failure.",
+        "risks": []
+      },
+      "performance_efficiency": {
+        "notes": "t3.medium handles 50 rps comfortably; scale the fleet horizontally if needed.",
+        "risks": []
+      },
+      "cost_optimization": {
+        "notes": "Baseline cost is dominated by the RDS instance and two NAT gateways; consolidate to one NAT gateway if the availability trade-off is acceptable.",
+        "risks": []
+      }
+    }
+  },
+  "expects_repair": true
+}
