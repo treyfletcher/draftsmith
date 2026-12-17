@@ -84,16 +84,25 @@ class ProviderConfigError(RuntimeError):
 #: change this line too.
 CHOSEN_ID_PATTERN: Final = re.compile(r"^The user chose: (\S+)\s*$", re.MULTILINE)
 
+#: How the demo model learns, at the DESIGN stage, which candidate was selected:
+#: the design prompt states it as ``Selected option: <title> (<id>)``, exactly
+#: as it does for a real model. Pinned for the same reason as the line above —
+#: and a test renders the real template and matches this against it, so a
+#: template change cannot silently turn every demo design into the fallback.
+DESIGN_CHOSEN_ID_PATTERN: Final = re.compile(
+    r"^Selected option: .*\((\S+)\)\s*$", re.MULTILINE
+)
+
 #: Said in the first note of every demo run, so the transcript, the architecture
 #: document and the cost estimate all state plainly what produced them.
 DEMO_DISCLOSURE: Final = (
     "Demo provider: answers are recorded but not interpreted; this architecture "
-    "is a fixed sample, not a design for your system."
+    "is a fixed sample for the approach you picked, not a design for your system."
 )
 
 DEMO_QUESTIONS: Final[tuple[str, ...]] = (
     "Welcome to the draftsmith demo. This run uses the built-in demo model, "
-    "which needs no API keys and always proposes the same sample architecture. "
+    "which needs no API keys and always offers the same two sample architectures. "
     "What are you hoping to build on AWS?",
     "Roughly how much traffic and how much data should it handle?",
     "What availability do you need, and which AWS region should it run in?",
@@ -101,9 +110,9 @@ DEMO_QUESTIONS: Final[tuple[str, ...]] = (
 
 DEMO_TURN_NOTES: Final[tuple[tuple[str, ...], ...]] = (
     (DEMO_DISCLOSURE,),
-    ("A small internal web application backed by a relational database",),
+    ("A small web application with a persistent data store",),
     ("Should survive the loss of a single availability zone",),
-    ("Steady, predictable load rather than spiky traffic",),
+    ("Modest traffic to start with",),
 )
 
 DEMO_REGION: Final = "us-east-1"
@@ -137,11 +146,11 @@ DEMO_CANDIDATES: Final[dict[str, Any]] = {
     ]
 }
 
-DEMO_DESIGN: Final[dict[str, Any]] = {
+THREE_TIER_DESIGN: Final[dict[str, Any]] = {
     "title": "Sample three-tier web application (draftsmith demo)",
     "overview": (
-        "This design is the demo provider's fixed sample: an Application Load Balancer in "
-        "public subnets forwards to two t3.medium EC2 instances spread across two "
+        "This design is the demo provider's fixed three-tier sample: an Application Load "
+        "Balancer in public subnets forwards to two t3.medium EC2 instances spread across two "
         "availability zones, which read and write a Multi-AZ PostgreSQL RDS instance on "
         "gp3 storage. A NAT gateway gives the private subnets outbound access. Run "
         "draftsmith against Bedrock or the Anthropic API to get a design for your own "
@@ -230,6 +239,103 @@ DEMO_DESIGN: Final[dict[str, Any]] = {
 }
 
 
+SERVERLESS_DESIGN: Final[dict[str, Any]] = {
+    "title": "Sample serverless API (draftsmith demo)",
+    "overview": (
+        "This design is the demo provider's fixed serverless sample: an API Gateway HTTP "
+        "API invokes Lambda functions that read and write an on-demand DynamoDB table, "
+        "with an S3 bucket for static assets and uploads. Nothing runs while nothing is "
+        "requested. The request and storage volumes are illustrative sample figures, "
+        "not estimates drawn from your answers. Run draftsmith against Bedrock or the "
+        "Anthropic API to get a design for your own system."
+    ),
+    "region": DEMO_REGION,
+    "components": [
+        {
+            "kind": "other",
+            "name": "HTTP API",
+            "summary": "Routes HTTPS requests to the Lambda functions",
+            "description": (
+                "Amazon API Gateway HTTP API in front of the Lambda functions. API "
+                "Gateway is not one of the priced component kinds, so it is reported "
+                "as unpriced."
+            ),
+        },
+        {
+            "kind": "lambda_function",
+            "name": "API handlers",
+            "summary": "Request handlers; sample volume of one million invocations a month",
+            "memory_mb": 512,
+            "est_invocations_per_month": 1_000_000,
+            "avg_duration_ms": 120,
+        },
+        {
+            "kind": "dynamodb_table",
+            "name": "application table",
+            "summary": "On-demand table holding the application's data",
+            "est_reads_per_month": 3_000_000,
+            "est_writes_per_month": 1_000_000,
+            "est_storage_gb": 5,
+        },
+        {
+            "kind": "s3_bucket",
+            "name": "assets bucket",
+            "summary": "Static assets and uploaded files",
+            "est_storage_gb": 10,
+        },
+        {
+            "kind": "other",
+            "name": "demo disclosure",
+            "summary": "Marks this document as demo output",
+            "description": DEMO_DISCLOSURE,
+        },
+    ],
+    "well_architected": {
+        "operational_excellence": {
+            "notes": (
+                "There are no servers to patch; functions are deployed as versioned "
+                "packages and logs and metrics go to CloudWatch."
+            ),
+            "risks": ["Distributed tracing across functions is not set up in this sample"],
+        },
+        "security": {
+            "notes": (
+                "Each function runs under its own IAM role scoped to the table and the "
+                "bucket; the table and the bucket are encrypted at rest."
+            ),
+            "risks": ["Authentication on the HTTP API is not addressed in this sample"],
+        },
+        "reliability": {
+            "notes": (
+                "Lambda, DynamoDB and S3 are regional services that already span "
+                "availability zones."
+            ),
+            "risks": ["Account concurrency limits can throttle a sudden traffic spike"],
+        },
+        "performance_efficiency": {
+            "notes": "Capacity follows demand automatically for the functions and the table.",
+            "risks": ["Cold starts add latency to infrequent requests"],
+        },
+        "cost_optimization": {
+            "notes": (
+                "Every component is billed per request or per gigabyte stored, so an idle "
+                "system costs close to nothing."
+            ),
+            "risks": ["Per-request pricing overtakes fixed capacity at sustained high volume"],
+        },
+    },
+}
+
+#: One fixed design per demo candidate, keyed by candidate id. The DESIGN stage
+#: answers with the one the user selected; a test requires this mapping's keys
+#: to equal the candidate ids, so a candidate cannot be offered without a
+#: design behind it.
+DEMO_DESIGNS: Final[dict[str, dict[str, Any]]] = {
+    "three-tier": THREE_TIER_DESIGN,
+    "serverless": SERVERLESS_DESIGN,
+}
+
+
 class DemoLLMClient:
     """The no-credentials client behind ``DRAFTSMITH_PROVIDER=fixture`` (T14).
 
@@ -242,7 +348,9 @@ class DemoLLMClient:
     It is *stateless*: the interview turn number is derived from the transcript
     the engine replays on every call (R10), so concurrent sessions never see
     each other's progress, and the chosen candidate id is read out of the
-    SELECTION prompt exactly as a real model would read it (R13).
+    SELECTION prompt exactly as a real model would read it (R13). The DESIGN
+    stage reads it the same way from the design prompt and answers with that
+    candidate's design, so the choice the user makes is the design they get.
     """
 
     def complete(self, request: LLMRequest) -> LLMResponse:
@@ -255,7 +363,7 @@ class DemoLLMClient:
         elif tool == "selection":
             payload = self._selection(request)
         elif tool == "final_design":
-            payload = DEMO_DESIGN
+            payload = self._final_design(request)
         else:  # pragma: no cover - a stage the demo model does not know
             raise LLMResponseError("the demo provider has no canned answer for that tool")
         return LLMResponse(
@@ -302,13 +410,26 @@ class DemoLLMClient:
         return {
             "candidate_id": chosen,
             "rationale": (
-                "The demo provider always recommends the same sample architecture, so this "
-                "rationale is illustrative: the option you chose is carried through to the "
+                "The demo provider does not weigh your answers, so this rationale is "
+                "illustrative: the option you chose is carried through to the "
                 "design, the cost estimate and the Terraform skeleton so you can see the "
                 "whole pipeline end to end. Point DRAFTSMITH_PROVIDER at bedrock or "
                 "anthropic for a real recommendation."
             ),
         }
+
+    def _final_design(self, request: LLMRequest) -> dict[str, Any]:
+        """The fixed design for the candidate the user selected.
+
+        The id is read from the DESIGN prompt's ``Selected option`` line. If
+        that line ever goes missing, or names an id with no design, the first
+        candidate's design is used — the same fallback as ``_selection`` — and
+        never a crash.
+        """
+        match = DESIGN_CHOSEN_ID_PATTERN.search(request.system)
+        fallback = str(DEMO_CANDIDATES["options"][0]["id"])
+        chosen = match.group(1) if match else fallback
+        return DEMO_DESIGNS.get(chosen, DEMO_DESIGNS[fallback])
 
 
 # --- Provider selection (R43) ------------------------------------------------
