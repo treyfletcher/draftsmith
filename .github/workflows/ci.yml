@@ -64,3 +64,28 @@ jobs:
             terraform -chdir="$dir" init -backend=false -input=false -no-color
             terraform -chdir="$dir" validate -no-color
           done
+
+  # The chat page's behaviour in a real engine. `tests/` drives the API through
+  # TestClient and never loads the page, so it cannot see a stylesheet rule
+  # defeating the script — which is how a spinner that never hid and an answer
+  # box that never went away shipped under a green suite. This job runs
+  # `tests_browser/` in full and deselects nothing: a browser test that CI skips
+  # is a path that can stop working unnoticed. It is a separate job, not part of
+  # the matrix above, because that job must pass with only the `dev` extra
+  # installed (R45) and Playwright is not in it. `tests/test_browser_suite_wiring.py`
+  # runs in the job above and fails if this job or its tree is removed or
+  # narrowed. BLOCKING — unlike `terraform`, there is no continue-on-error here.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (dev extra, plus Playwright and Chromium)
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip install "playwright >= 1.40, < 2"
+          python -m playwright install --with-deps chromium
+      - name: Behaviour tests in a real browser (tests_browser/ — nothing deselected)
+        run: python -m pytest tests_browser
