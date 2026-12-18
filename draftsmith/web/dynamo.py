@@ -48,7 +48,8 @@ table is its throughput ceiling, which is infrastructure, not code.
 
 **Ids that cannot be keys.** A session id arrives from a URL, so it can be any
 string. DynamoDB refuses a partition key that is empty or longer than 2048
-bytes, and that refusal would otherwise surface as an outage. Such an id
+bytes, and one that cannot be encoded as UTF-8 cannot be sent at all; either
+would otherwise surface as an outage. Such an id
 cannot name an item, so reads, deletes and the marker answer "absent" for it
 without making a call.
 
@@ -174,10 +175,15 @@ def item_key(session_id: str) -> dict[str, Any]:
 def is_possible_key(session_id: str) -> bool:
     """Whether DynamoDB could hold an item under this id at all.
 
-    An id outside the partition-key bounds is not a store failure waiting to
-    happen; it is an id no session has, and is answered as one.
+    An id outside the partition-key bounds — empty, over 2048 bytes, or with
+    no UTF-8 encoding at all (an unpaired surrogate) — is not a store failure
+    waiting to happen; it is an id no session has, and is answered as one.
     """
-    return 0 < len(session_id.encode("utf-8", errors="replace")) <= MAX_KEY_BYTES
+    try:
+        encoded = session_id.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return 0 < len(encoded) <= MAX_KEY_BYTES
 
 
 def expiry_for(now: float, ttl_seconds: int) -> int:

@@ -26,6 +26,7 @@ network or an SDK: the DynamoDB implementation lives in
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -50,6 +51,12 @@ SESSION_CONFLICT_MESSAGE = "the stored session changed since it was read"
 #: Longest :class:`StoreUnavailableError` message (the R42 cap, applied here too).
 MAX_STORE_MESSAGE_CHARS = 200
 
+#: Exactly what :func:`new_session_id` produces: a lowercase, hyphenated UUID
+#: of version 4 and the RFC 4122 variant.
+SESSION_ID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
+
 
 def new_session_id() -> str:
     """A fresh server-side session id: a UUID4 string (R33).
@@ -58,6 +65,17 @@ def new_session_id() -> str:
     ``get``/``put``/``delete``/``purge_expired``.
     """
     return str(uuid.uuid4())
+
+
+def is_session_id(value: str) -> bool:
+    """Whether ``value`` is in the exact form :func:`new_session_id` produces (R55 (f)).
+
+    A full match only: lowercase, hyphenated, version 4, RFC 4122 variant,
+    nothing before or after it — not even a trailing newline, which ``$``
+    would allow. An id that fails can never name a session, so a store that
+    other processes share is never asked about it.
+    """
+    return SESSION_ID_PATTERN.fullmatch(value) is not None
 
 
 class SessionLimitError(Exception):

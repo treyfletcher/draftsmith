@@ -18,7 +18,9 @@ store the routes hold a per-session lock across the whole cycle and commit with
 :class:`~draftsmith.web.store.VersionedSessionStore`, which other processes
 write to as well, a lock in this process means nothing: the routes ``load`` the
 session with its version, and commit with ``replace(expected_version=…)``; the
-loser of a race gets 409 ``session_conflict`` and repeats the request. On that
+loser of a race gets 409 ``session_conflict`` and repeats the request. A path
+id not in the form :func:`~draftsmith.web.store.new_session_id` produces is
+404 before the store is asked anything (R55 (f)). On that
 path nothing about a session is kept in this process between requests — no
 lock, no cached bundle — and "were the deliverables generated" is a marker in
 the store, with the bundle re-rendered on every download (R62; rendering is
@@ -67,6 +69,7 @@ from draftsmith.web.store import (
     SessionStore,
     StoreUnavailableError,
     VersionedSessionStore,
+    is_session_id,
     new_session_id,
 )
 
@@ -633,7 +636,18 @@ def _unknown_session() -> ApiError:
 
 
 def _require_record(store: VersionedSessionStore, session_id: str) -> SessionRecord:
-    """The stored record, or 404 ``unknown_session`` — the request's one ``load`` (R55)."""
+    """The stored record, or 404 ``unknown_session`` — the request's one ``load`` (R55).
+
+    The id is checked first (R55 (f)): one not in the form
+    :func:`~draftsmith.web.store.new_session_id` produces is answered 404
+    ``unknown_session`` with no store call and no log record. Every versioned
+    branch of every route with a ``{session_id}`` parameter comes through here
+    before doing anything else, so a failing id is answered before
+    ``unknown_deliverable``; a schema-invalid body has already been answered
+    422 by the framework, as in v1.
+    """
+    if not is_session_id(session_id):
+        raise _unknown_session()
     record = store.load(session_id)
     if record is None:
         raise _unknown_session()
