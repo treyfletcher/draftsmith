@@ -40,9 +40,13 @@ Three decisions shape the code:
   its client. The only module that reads the real environment, builds a real
   AWS client or adapts Lambda events is `hosting/lambda_handler.py`.
 
-**One existing test fails, and it is one of the two bookkeeping values the
-spec says change every increment (A-m2).** Everything else in `tests/` passes
-unedited.
+**After the tester's increment-6 review** the PM ruled on BUG-12, S36 and S39
+(spec, third amendment), and three fixes followed: no HTML file is served under
+`/static/` in hosted mode (R52 (a)); over a versioned store a path id not in
+the form `new_session_id()` produces is 404 before any store call (R55 (f));
+and hosted mode issues no redirect (R52 (b)). Each changes what some of the
+tester's increment-6 tests observe; those tests are listed under "Tests that
+observe the old behaviour" and were not edited.
 
 ## Requirements coverage
 
@@ -51,16 +55,16 @@ unedited.
 | R47 | `web/hosted.py::create_hosted_app` | `create_hosted_app(store, *, pricing_source=None, static_dir=None) -> FastAPI`. No `llm_client`, no `stage_provider`. Accepts any `SessionStore`. Nothing in `__main__.py` or `provider.py` calls it. |
 | R48 | `web/hosted.py::create_hosted_app` | Constructs `DemoLLMClient()` and passes it to the shared assembly. The module imports nothing from `draftsmith.adapters` and does not mention `build_llm_client`, `create_app_from_env` or `resolve_provider`, in code or in prose. |
 | R49 | `web/hosted.py::hosted_settings`, `HostedSettings`, `HostedConfigError` | Pure; takes the mapping; reads exactly four keys. Uses `PROVIDER_ENV`, `MODEL_ENV` and `FIXTURE_PROVIDER` from `web/provider.py`, so the literal provider variable name does not appear. Every violation is listed, by variable name only (A-m3). |
-| R50 | `web/hosted.py::hosted_page`, `LOCALHOST_POSTURE_ELEMENT`, `HOSTED_POSTURE_ELEMENT`; `web/app.py::assemble_app(page=…)` | Substitution on bytes, computed once in `create_hosted_app`; `HostedPageError` unless the localhost element occurs exactly once (A-m5). No file added to `web/static/`. |
+| R50 | `web/hosted.py::hosted_page`, `LOCALHOST_POSTURE_ELEMENT`, `HOSTED_POSTURE_ELEMENT`; `web/app.py::assemble_app(page=…)`; `web/hosted.py::NoHtmlStaticFiles` | Substitution on bytes, computed once in `create_hosted_app`; `HostedPageError` unless the localhost element occurs exactly once (A-m5). No file added to `web/static/`. "Impossible to serve" at every URL: `/static/index.html` is a 404 in hosted mode (R52 (a), BUG-12). |
 | R51 | `web/hosted.py::HOSTED_HEADERS`, `cache_control`, `response_headers`, `hosted_outermost`; `web/app.py::SecurityHeadersMiddleware(per_response=…)` | Stamped by the same outermost middleware as R39's, by the same replace-not-append rule. `public, max-age=300, s-maxage=86400` only for a path under `/static/` answered 200, 206 or 304; `no-store` for everything else. No route added. |
-| R52 | no new code: Starlette's routing and `StaticFiles` path containment | A path beginning `/static/` can only reach the static mount, which answers file bytes or 404. Verified with raw, un-normalised ASGI scopes and with Function URL events in both modes (see "Verified by hand"). |
+| R52 | Starlette's routing and `StaticFiles` path containment (both modes); hosted only: `web/hosted.py::NoHtmlStaticFiles`, `is_html_file`, `_refuse_static_html`, `_refuse_redirects` | A path beginning `/static/` can only reach the static mount, which answers file bytes or 404. Verified with raw, un-normalised ASGI scopes and with Function URL events in both modes. (a) The hosted static mount refuses any resolved file whose name ends `.html`/`.htm`, case-insensitive, with the mount's own 404 (A-m20). (b) The hosted router's `redirect_slashes` is off, so every trailing-slash miss, `/static` included, is a 404 `not_found` with no `Location` (A-m21). Localhost mode is unchanged in both respects. |
 | R53 | `web/api.py::handle_session_conflict`, `handle_store_unavailable`, `SESSION_CONFLICT_MESSAGE`, `STORE_UNAVAILABLE_MESSAGE`; registered in `web/app.py::assemble_app` | 409 `session_conflict` and 503 `store_unavailable`, both `retryable: true`, R36 body shape, the two pinned messages. The 503 handler does not read the exception's own message. |
 | R54 | `web/store.py::SessionConflictError`, `StoreUnavailableError`, `SessionRecord`, `VersionedSessionStore` | Additions only. `InMemorySessionStore` is not an instance of the protocol. |
-| R55 | `web/api.py::ApiContext.versioned`, `ApiContext.commit`, `_require_record`, and the two-branch bodies of the six routes | (a) one `load` per request; (b) deep copy, then `replace(updated, expected_version=record.version)`; (c) a raising engine step writes nothing; (d) create is reserve-then-commit with `put`; (e) the versioned branch never touches `_locks` or the `DeliverableCache`. |
+| R55 | `web/api.py::ApiContext.versioned`, `ApiContext.commit`, `_require_record`, and the two-branch bodies of the six routes; `web/store.py::is_session_id`, `SESSION_ID_PATTERN` | (a) one `load` per request, none for an id that fails (f); (b) deep copy, then `replace(updated, expected_version=record.version)`; (c) a raising engine step writes nothing; (d) create is reserve-then-commit with `put`; (e) the versioned branch never touches `_locks` or the `DeliverableCache`; (f) `_require_record` checks `is_session_id` before `load`, and every versioned branch of the five `{session_id}` routes calls it first (A-m22). |
 | R56 | `web/dynamo.py::DynamoClient`, `DynamoSessionStore`, `build_*_request`, `decode_item`, `failure_code` | No SDK import, no I/O of its own. |
 | R57 | `web/dynamo.py::build_put_request`, `build_mark_request`, `PARTITION_KEY`, `TTL_ATTRIBUTE` | Exactly the five attributes. |
 | R58 | `web/dynamo.py::WRITE_UPDATE_EXPRESSION`, `REPLACE_CONDITION_EXPRESSION`, `MARK_UPDATE_EXPRESSION`, `MARK_CONDITION_EXPRESSION` and the five builders | Names always through `ExpressionAttributeNames`, values always through `ExpressionAttributeValues`; every placeholder defined is used. Only `get_item`, `update_item`, `delete_item`. |
-| R59 | `web/dynamo.py::DynamoSessionStore.load`, `is_expired`, `purge_expired` | `None` for absent, expired (`expires_at <= clock`) or undecodable. `purge_expired()` returns 0 and makes no call. Never raises `SessionLimitError`. |
+| R59 | `web/dynamo.py::DynamoSessionStore.load`, `is_expired`, `purge_expired`, `is_possible_key` | `None` for absent, expired (`expires_at <= clock`) or undecodable. `purge_expired()` returns 0 and makes no call. Never raises `SessionLimitError`. An id that is empty, over 2048 bytes or not encodable as UTF-8 is absent with no call (`is_possible_key` encodes strictly). |
 | R60 | `web/dynamo.py::_invoke`, `failure_code`, `is_condition_failure`, `STORE_UNAVAILABLE_MESSAGE`, `INVALID_ITEM_LOG` | The code is read from `exc.response["Error"]["Code"]` and only selects an outcome. The client's exception is dropped before ours is raised (`__cause__` and `__context__` are both `None`). |
 | R61 | `.github/workflows/ci.yml`, job `dynamodb` (coder's share) | The double, the contract suite, `tests_dynamodb/` and the guard are the tester's. **The job fails until that tree exists** (A-m17). |
 | R62 | `web/api.py::post_deliverables`, `download_deliverable`, `get_session` (versioned branches) | Render once, mark, view with `deliverables_ready: true`; downloads re-render from the stored session; v1's answer order kept. Non-versioned branches are v1's code. |
@@ -92,7 +96,8 @@ unedited.
   says 2533, and
   `test_t14_the_stated_test_count_matches_the_repository` fails on that. R68
   names this value as expected to change and as the tester's last step, so it
-  was left alone. It is the only failure.
+  was left alone. It was then the only failure. *The tester has since updated
+  the count; this test passes.*
 - **A-m3 (`hosted_settings` details)**: all violations are reported in one
   line rather than the first one found. The provider value is stripped and
   compared case-sensitively (`Fixture` is refused). "Non-empty" for the model
@@ -169,7 +174,10 @@ unedited.
   for a request that can never succeed and that any visitor can send. `load`,
   `delete` and `mark_deliverables_generated` treat such an id as absent and
   make no call. The spec is silent on this; the alternative reading (let R60
-  classify it) is one line to restore.
+  classify it) is one line to restore. *Accepted by the owner; since the third
+  amendment `is_possible_key` also refuses a string with no UTF-8 encoding, and
+  over the API R55 (f) (A-m22) refuses these ids before the store is reached,
+  so this is now the second barrier, for direct callers.*
 - **A-m15 (R66 details)**: the JSON text is encoded once with `TextEncoder`
   and that same `Uint8Array` is both hashed and passed to `fetch`, so "the same
   bytes" is literal. A POST without a body sends no body and the digest of zero
@@ -199,13 +207,48 @@ unedited.
   import as `lambda_handler` from the archive root.
 - **A-m19 (mypy override)**: `botocore` joins `boto3` in the existing
   missing-import override, so the entry module type-checks without the SDK.
+- **A-m20 (how R52 (a) is enforced — BUG-12)**: `create_hosted_app` replaces
+  the static mount's handler with `NoHtmlStaticFiles`, a `StaticFiles` whose
+  `file_response` raises the mount's own `HTTPException(404)` when the
+  resolved file's name ends `.html` or `.htm` (casefolded). `file_response` is
+  where Starlette serves a file it has already resolved — dot segments and
+  doubled slashes normalised, percent-encoding decoded, symlinks followed to
+  their target — for `GET` and `HEAD`, before any conditional handling, so the
+  decision is on the file: a symlink `alias.txt → index.html` is refused, and
+  a 304 is never answered for an HTML file. The swap happens after
+  `assemble_app` returns because that function's signature is pinned (A-m1);
+  the new `Mount` keeps the path `/static` and the name `static`, so the route
+  table is still the localhost app's, and the factory raises `RuntimeError` if
+  it does not find exactly one such mount. The method's trailing arguments are
+  passed through as `*args, **kwargs` so `web/hosted.py` need not import `os`
+  for their types (the hosted module imports nothing that could read the
+  environment, a rule the tester pins).
+- **A-m21 (how R52 (b) is enforced — S39)**: `create_hosted_app` sets
+  `app.router.redirect_slashes = False`. Every redirect the app produced came
+  from that one place: no route returns a redirect and the static mount is not
+  in HTML mode. `/static` is a router miss too (the mount matches only
+  `/static/…`), so it is covered by the same switch; this was verified rather
+  than assumed, for `GET` and `HEAD`, over both stores and through the Lambda
+  handler. There is no second guard at the outer layer: turning an
+  already-started redirect into a 404 there would mean rewriting a response
+  body, and there is no redirect left to catch.
+- **A-m22 (how R55 (f) is enforced — S36)**: `web/store.py::is_session_id` is
+  `SESSION_ID_PATTERN.fullmatch(value) is not None`, with the PM's pattern;
+  explicit character classes, so a full-width digit or any non-ASCII
+  character fails. The check is the first line of `web/api.py::_require_record`,
+  which is the first call of every versioned branch, so a failing id raises
+  the existing 404 `unknown_session` `ApiError` — no store call, no log
+  record. A schema-invalid body is still 422 first (the framework validates
+  the body before the route runs), and a failing id is answered before
+  `unknown_deliverable`. The non-versioned branches do not call
+  `_require_record` and are v1's code.
 
 ## What the tester needs
 
 **Store protocol** — `draftsmith.web.store`: `SessionConflictError()` (no
 arguments), `StoreUnavailableError(message=…)` with `.message`,
 `SessionRecord(session, version, deliverables_generated)`,
-`VersionedSessionStore`.
+`VersionedSessionStore`, `is_session_id(value) -> bool`, `SESSION_ID_PATTERN`.
 
 **API** — `draftsmith.web.api`: `ApiContext.versioned` (the store or `None`),
 `ApiContext.commit(session_id, step)`, `handle_session_conflict`,
@@ -244,7 +287,9 @@ condition is any exception whose `.response["Error"]["Code"]` is
 `response_headers(path, status)`, `HOSTED_HEADERS`, `STATIC_CACHE_CONTROL`,
 `NO_STORE`, `CACHEABLE_STATUSES`, `ContainedErrorsMiddleware`,
 `safe_exception_name`, `frame_locations`, `UNHANDLED_LOG`,
-`FALLBACK_EXCEPTION_NAME`, `TABLE_ENV`, `API_KEY_ENV`, `TABLE_NAME_PATTERN`.
+`FALLBACK_EXCEPTION_NAME`, `TABLE_ENV`, `API_KEY_ENV`, `TABLE_NAME_PATTERN`,
+`NoHtmlStaticFiles`, `is_html_file(path) -> bool`, `HTML_SUFFIXES`,
+`STATIC_MOUNT_NAME`.
 
 **App** — `draftsmith.web.app`: `assemble_app`, `internal_error_response`,
 `SecurityHeadersMiddleware(app, headers=None, *, per_response=None)`.
@@ -284,6 +329,27 @@ condition is any exception whose `.response["Error"]["Code"]` is
   answering 500, as in v1; the hosted app does not. `TestClient` therefore
   raises for the first and returns the 500 for the second.
 
+**Tests that observe the old behaviour.** Five of the tester's increment-6
+tests fail after the three fixes, each because it asserts what the PM's rulings
+changed; none was edited:
+
+- `test_r50_r52_hosted_http.py::TestHostedBannerR50::test_ac17_no_hosted_url_serves_the_localhost_sentence`
+  — the strict `xfail` for BUG-12, now `XPASS(strict)`. Expected.
+- `test_t14_docs.py::TestCaseStudyClaims::test_t14_the_zero_known_bugs_claim_holds`
+  — was already failing before these fixes, because the marker above names
+  BUG-12 (the S37 rule); it passes once the marker is removed.
+- `test_r50_r52_hosted_http.py::TestHostedBannerR50::test_ac17_the_search_above_requests_real_files`
+  — the premise check of the test above asserts at least 7 static files are
+  served; with `index.html` refused there are 6.
+- `test_r50_r52_hosted_http.py::TestHostedHeaderMatrixR51::test_ac17_every_response_class_carries_exactly_its_headers[static-redirect]`
+  — expects hosted `GET /static` to be 307; R52 (b) makes it 404.
+- `test_r56_r60_dynamo_store.py::TestImpossibleIdsAC20::test_ac20_control_through_the_api_a_2048_byte_id_is_looked_up`
+  and `::test_r60_without_the_shortcut_such_an_id_would_have_been_an_outage`
+  — both drive the store-level guard through the API with ids (2048 and 2049
+  `k`s) that R55 (f) now answers 404 before the store is reached: the first
+  expects one `get_item`, the second a 503. The store-level behaviour they
+  meant to show still holds when the store is called directly.
+
 ## Seams left for later increments
 
 - **Increment 7** builds on four interfaces frozen here: the handler string
@@ -306,14 +372,15 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/ruff check .                     # clean
 .venv/bin/python -m mypy                   # clean (strict, 38 files)
 .venv/bin/python -m pytest -m "not live_eval"
-# 2524 passed, 6 skipped, 4 deselected, 1 failed — the failure is the
-# CASE-STUDY test count (A-m2)
+# 3636 passed, 6 skipped, 4 deselected, 6 failed — the six tests listed
+# under "Tests that observe the old behaviour" (five tests; one is
+# parametrized), until the tester updates them
 ```
 
-The browser tree, unchanged and unedited (needs Playwright and Chromium):
+The browser tree (needs Playwright and Chromium):
 
 ```bash
-.venv/bin/python -m pytest tests_browser   # 51 passed
+.venv/bin/python -m pytest tests_browser   # 74 passed (51 before the tester's additions)
 ```
 
 Localhost mode, exactly as before:
@@ -392,6 +459,32 @@ is paired with a case in which it fails.
   message. Control for the provider lock: the same variables given to
   `create_app_from_env` raise `ProviderConfigError`, so they are live on the
   other path.
+- **BUG-12 / R52 (a).** Hosted, over a copy of the static directory with two
+  extra HTML files and a symlink: `/static/index.html`, `/static/./index.html`,
+  `/static//index.html`, `/static/fonts/../index.html` (raw ASGI paths),
+  `/static/%69ndex.html`, `/static/index%2Ehtml`, a query string, `HEAD`, an
+  `If-None-Match`, `extra.HTM`, `fonts/page.Html` and `alias.txt → index.html`
+  are each 404 `not_found` with `no-store`. Controls: hosted
+  `/static/styles.css`, `app.js`, a font and a licence are 200 with their
+  bytes; hosted `GET /` is 200 with the R50 banner; localhost serves
+  `/static/index.html`, `extra.HTM` and `alias.txt` with 200.
+- **S39 / R52 (b).** Hosted, over both stores: `GET` and `HEAD /static`,
+  `POST /api/sessions/`, `GET /api/sessions/`, `GET /api/sessions/<id>/`, the
+  three POST routes and a download each with a trailing slash — all 404
+  `not_found` (the `HEAD` with no body), `no-store`, no `Location`; the same
+  through the Lambda handler. Controls: localhost `/static` is still 307 to
+  `/static/`; a hosted 304 is unaffected.
+- **S36 / R55 (f).** `is_session_id` accepts 10,000 `new_session_id()` outputs
+  and rejects upper case, no hyphens, braces, a trailing newline, leading and
+  trailing spaces, UUID versions 1 and 5, variant `c`, the empty string, 2049
+  bytes, `..`, an unpaired surrogate and a full-width digit. Over a recording
+  client, 12 of those ids on all five routes (raw ASGI scopes) and the
+  surrogate in a Function URL event: every answer 404 `unknown_session`, zero
+  client calls, no record from any `draftsmith` logger. A bad id with a
+  schema-invalid body is 422; with an unknown deliverable name it is
+  `unknown_session`. Controls: a well-formed unknown id makes exactly one
+  `get_item` and is 404; a complete hosted session still works; localhost
+  answers the same ids 404 `unknown_session` as v1 did.
 - **Interpreters.** The offline suite gives the same result on Python 3.11.18,
   3.12.3 and 3.13.18. The scratch scripts that need no browser pass on all
   three; the two that drive Chromium ran on 3.13 only, the one interpreter
