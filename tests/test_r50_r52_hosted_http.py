@@ -174,10 +174,19 @@ RESPONSE_CLASSES: dict[str, tuple[int, bool, Request]] = {
         False,
         lambda http, ids: http.get("/static/app.js", headers={"Range": "bytes=99999999-"}),
     ),
-    "static-redirect": (
-        307,
+    # R52 (b), third amendment: hosted mode issues no redirect, so the bare
+    # mount path is a router 404. Localhost keeps v1's 307 (LOCALHOST_STATUS).
+    "static-no-slash": (
+        404,
         False,
         lambda http, ids: http.get("/static", follow_redirects=False),
+    ),
+    # R52 (a), third amendment: no HTML under /static/ in hosted mode.
+    # Localhost still serves the file (LOCALHOST_STATUS).
+    "static-index-html": (
+        404,
+        False,
+        lambda http, ids: http.get("/static/index.html", follow_redirects=False),
     ),
     # API successes
     "api-create": (201, False, lambda http, ids: http.post("/api/sessions")),
@@ -310,13 +319,23 @@ RESPONSE_CLASSES: dict[str, tuple[int, bool, Request]] = {
 }
 
 
+#: Where a localhost app answers a class differently from a hosted one. Both
+#: differences are the third amendment's hosted-only R52 rules; R68 keeps v1.
+LOCALHOST_STATUS = {"static-no-slash": 307, "static-index-html": 200}
+
+#: R52 (b): statuses a hosted response may never have.
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
 def assert_hosted_headers(response: Any, *, cacheable: bool) -> None:
     """R51 on one response: the four fixed values and the one cache policy,
-    each present exactly once."""
+    each present exactly once — and, by R52 (b), never a redirect."""
     for name, value in HOSTED_FIXED_HEADERS.items():
         assert response.headers.get_list(name) == [value], (name, response.status_code)
     expected = STATIC_CACHE if cacheable else NO_STORE
     assert response.headers.get_list("cache-control") == [expected], response.status_code
+    assert response.status_code not in REDIRECT_STATUSES
+    assert "location" not in response.headers
 
 
 class TestHostedHeaderMatrixR51:
@@ -337,7 +356,11 @@ class TestHostedHeaderMatrixR51:
         """AC17's list, held against the table: a class dropped from the
         table would otherwise just stop being tested."""
         statuses = {status for status, _, _ in RESPONSE_CLASSES.values()}
-        assert {200, 201, 206, 304, 307, 404, 405, 409, 413, 416, 422, 500} <= statuses
+        assert {200, 201, 206, 304, 404, 405, 409, 413, 416, 422, 500} <= statuses
+        # R52 (b): the table holds no hosted redirect; localhost holds one, so
+        # the redirect check in assert_hosted_headers is shown to bite below.
+        assert statuses.isdisjoint(REDIRECT_STATUSES)
+        assert set(LOCALHOST_STATUS.values()) & REDIRECT_STATUSES == {307}
         cacheable = {name for name, (_, flag, _) in RESPONSE_CLASSES.items() if flag}
         assert cacheable, "no cacheable class: the public policy would be untested"
         assert all(name.startswith("static-") for name in cacheable)
@@ -395,8 +418,12 @@ class TestLocalhostCarriesNoneOfThemR68:
             create_app_from_env({}, InMemorySessionStore()), raise_server_exceptions=False
         )
         status, _, request = RESPONSE_CLASSES[name]
+        status = LOCALHOST_STATUS.get(name, status)
         response = request(http, prepare(http))
         assert response.status_code == status, response.text[:300]
+        if status in REDIRECT_STATUSES:
+            with pytest.raises(AssertionError):
+                assert_hosted_headers(response, cacheable=False)
         for header in HOSTED_ONLY_HEADERS:
             assert header not in response.headers, (header, response.headers[header])
         assert response.headers.get_list("content-security-policy") == [
@@ -726,19 +753,14 @@ class TestHostedBannerR50:
         assert page.replace(HOSTED_ELEMENT.encode(), LOCALHOST_ELEMENT.encode()) == INDEX_BYTES
         assert hosted_page(INDEX_BYTES) == page, "pure"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "BUG-12: a hosted app serves the unmodified index.html, localhost banner and all, "
-            "at /static/index.html, marked cacheable (R50, AC17)"
-        ),
-    )
     def test_ac17_no_hosted_url_serves_the_localhost_sentence(
         self, double: InMemoryDynamoClient  # noqa: F811
     ) -> None:
         """AC17: "Fails if ... the localhost sentence can be served by a
         hosted app." R50: such a page "must be impossible to serve". Every
-        file the static mount can reach is requested; none may carry it."""
+        file the static mount can reach is requested; none may carry it.
+
+        Was the strict expected-failure for BUG-12; fixed in a766fd9 (R52 (a))."""
         http = hosted_http(double)
         offenders = []
         for path in sorted(STATIC_DIR.rglob("*")):
@@ -751,16 +773,23 @@ class TestHostedBannerR50:
         assert offenders == []
 
     def test_ac17_the_search_above_requests_real_files(self, double: InMemoryDynamoClient) -> None:  # noqa: F811
-        """Its premise: the static mount does serve the files being walked,
-        so an empty offender list would mean something."""
+        """Its premise: the walk requests every file in the directory, the
+        static mount serves each one hosted mode may serve, and the one it
+        may not is among those requested — so an empty offender list means
+        the localhost page was asked for and refused, not that it was never
+        asked for. "May serve" is derived from the directory with this
+        test's own reading of R52 (a), not from the code under test."""
         http = hosted_http(double)
-        served = [
-            path
-            for path in sorted(STATIC_DIR.rglob("*"))
+        walked = sorted(
+            path.relative_to(STATIC_DIR).as_posix()
+            for path in STATIC_DIR.rglob("*")
             if path.is_file()
-            and http.get("/static/" + path.relative_to(STATIC_DIR).as_posix()).status_code == 200
-        ]
-        assert len(served) >= 7, served
+        )
+        servable = [name for name in walked if not name.lower().endswith((".html", ".htm"))]
+        served = [name for name in walked if http.get("/static/" + name).status_code == 200]
+        assert "index.html" in walked
+        assert served == servable
+        assert len(servable) == len(walked) - 1 >= 6
 
     def test_r68_serve_still_refuses_a_non_loopback_host_for_a_hosted_app(self) -> None:
         app = create_hosted_app(InMemorySessionStore())
