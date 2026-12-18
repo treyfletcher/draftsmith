@@ -138,8 +138,8 @@ class TestTheChoiceIsCarriedThrough:
     @pytest.mark.parametrize(
         ("candidate", "expected_kind", "forbidden_kind"),
         [
-            ("Serverless", "(lambda_function)", "(ec2_instance)"),
-            ("Classic three-tier", "(ec2_instance)", "(lambda_function)"),
+            ("Serverless", "lambda_function", "ec2_instance"),
+            ("Classic three-tier", "ec2_instance", "lambda_function"),
         ],
     )
     def test_the_design_matches_the_chosen_candidate(
@@ -148,6 +148,7 @@ class TestTheChoiceIsCarriedThrough:
         answer_interview(page)
         choose(page, candidate)
         components = page.inner_text("#design-components")
+        assert len(page.locator("#design-components tr").all()) >= 4
         assert expected_kind in components
         assert forbidden_kind not in components
 

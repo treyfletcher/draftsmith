@@ -31,3 +31,25 @@ Files:
 
 spend-sentinel is not a package dependency of draftsmith; nothing at runtime
 imports it. spend-sentinel is MIT-licensed (see its pyproject.toml).
+
+--------------------------------------------------------------------------------
+
+draftsmith bundles two typefaces for its chat page.
+
+The page's Content-Security-Policy is `default-src 'self'`, so fonts cannot be
+loaded from a font host; they are served from the package itself. Both are
+licensed under the SIL Open Font License, Version 1.1 (OFL-1.1), and each
+licence text sits beside its font file.
+
+- draftsmith/web/static/fonts/inter-latin-wght-normal.woff2
+    Inter (variable, Latin subset). Copyright 2016 The Inter Project Authors.
+    Taken unmodified from the npm package @fontsource-variable/inter 5.3.2.
+    Licence: draftsmith/web/static/fonts/OFL-Inter.txt
+- draftsmith/web/static/fonts/jetbrains-mono-latin-wght-normal.woff2
+    JetBrains Mono (variable, Latin subset). Copyright 2020 The JetBrains Mono
+    Project Authors. Taken unmodified from the npm package
+    @fontsource-variable/jetbrains-mono 5.3.1.
+    Licence: draftsmith/web/static/fonts/OFL-JetBrainsMono.txt
+
+Added on: 2026-12-17. The SHA-256 of all four files is pinned in
+tests/test_static_page_assets.py.

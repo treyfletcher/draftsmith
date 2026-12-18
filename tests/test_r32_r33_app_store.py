@@ -472,6 +472,7 @@ class TestStoreCopiesR33:
 
 class TestStaticDirR32:
     def test_r32_static_dir_holds_exactly_the_three_page_files(self) -> None:
+        """Top level only; static/fonts/ is pinned in test_static_page_assets.py."""
         assert {path.name for path in STATIC_DIR.iterdir() if path.is_file()} == {
             "index.html",
             "styles.css",

@@ -5,66 +5,132 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>draftsmith</title>
     <!-- Stylesheet and script are same-origin files, not inline blocks: the R39
-         policy is default-src 'self', which bans inline script and style. -->
+         policy is default-src 'self', which bans inline script and style. The
+         two typefaces are files under static/fonts/ for the same reason. -->
     <link rel="stylesheet" href="static/styles.css" />
   </head>
   <body>
-    <header class="masthead">
-      <h1>draftsmith</h1>
-      <p class="tagline">An AWS solutions architect that interviews you, then writes it down.</p>
+    <header class="topbar">
+      <h1 class="brand">draftsmith</h1>
+      <p class="tagline">AWS solutions architect</p>
       <p class="posture">Localhost demo &mdash; no authentication. Do not expose this port.</p>
+      <button id="new-design" type="button" class="quiet">New design</button>
     </header>
 
-    <main>
-      <section class="panel" aria-labelledby="conversation-heading">
-        <h2 id="conversation-heading">Conversation</h2>
-        <ol id="transcript" class="transcript"></ol>
+    <div class="workbench">
+      <nav class="rail" aria-label="Progress">
+        <ol id="stages" class="stages">
+          <li class="step" data-step="interview">
+            <span class="step-num" aria-hidden="true">1</span>
+            <span class="step-name">Interview</span>
+            <span class="step-state sr-only"></span>
+          </li>
+          <li class="step" data-step="options">
+            <span class="step-num" aria-hidden="true">2</span>
+            <span class="step-name">Options</span>
+            <span class="step-state sr-only"></span>
+          </li>
+          <li class="step" data-step="design">
+            <span class="step-num" aria-hidden="true">3</span>
+            <span class="step-name">Design</span>
+            <span class="step-state sr-only"></span>
+          </li>
+          <li class="step" data-step="deliverables">
+            <span class="step-num" aria-hidden="true">4</span>
+            <span class="step-name">Deliverables</span>
+            <span class="step-state sr-only"></span>
+          </li>
+        </ol>
+      </nav>
 
-        <p id="status" class="status" role="status" aria-live="polite"></p>
-
-        <div id="spinner" class="spinner" role="status" hidden>
-          <span class="spinner-dot"></span>
-          <span id="spinner-label" class="spinner-label">Working&hellip;</span>
-        </div>
+      <main class="work">
+        <p id="status" class="sr-only" role="status" aria-live="polite"></p>
 
         <div id="error" class="error" role="alert" hidden>
           <p id="error-message" class="error-message"></p>
-          <button id="retry" type="button" class="secondary" hidden>Retry that request</button>
+          <button id="retry" type="button" class="quiet" hidden>Retry that request</button>
         </div>
 
-        <form id="message-form" class="composer" autocomplete="off">
-          <label id="message-label" for="message">Your answer</label>
-          <textarea
-            id="message"
-            name="message"
-            rows="3"
-            maxlength="4000"
-            placeholder="Describe what you want to build&hellip;"
-          ></textarea>
-          <button id="send" type="submit">Send</button>
-        </form>
-      </section>
+        <section id="interview" class="panel" aria-labelledby="interview-heading">
+          <div class="panel-head">
+            <h2 id="interview-heading">Interview</h2>
+            <span id="question-count" class="tag"></span>
+          </div>
+          <form id="message-form" class="composer" autocomplete="off">
+            <label id="message-label" for="message">Your answer</label>
+            <textarea
+              id="message"
+              name="message"
+              rows="4"
+              maxlength="4000"
+              placeholder="Describe what you want to build&hellip;"
+            ></textarea>
+            <div class="composer-row">
+              <button id="send" type="submit">Send</button>
+              <p class="hint">draftsmith asks a few questions, then proposes approaches to choose from.</p>
+            </div>
+          </form>
+        </section>
 
-      <section id="candidates" class="panel" aria-labelledby="candidates-heading" hidden>
-        <h2 id="candidates-heading">Choose an approach</h2>
-        <div id="candidate-list" class="candidates"></div>
-      </section>
+        <section id="candidates" class="panel" aria-labelledby="candidates-heading" hidden>
+          <div class="panel-head">
+            <h2 id="candidates-heading">Choose an approach</h2>
+          </div>
+          <div id="candidate-list" class="candidates"></div>
+        </section>
 
-      <section id="design" class="panel" aria-labelledby="design-heading" hidden>
-        <h2 id="design-heading">Final design</h2>
-        <h3 id="design-title" class="design-title"></h3>
-        <p id="design-region" class="design-region"></p>
-        <p id="design-overview"></p>
-        <ul id="design-components" class="components"></ul>
+        <section id="design" class="panel" aria-labelledby="design-title" hidden>
+          <div class="panel-head">
+            <h2 id="design-title" class="design-title"></h2>
+            <span id="design-region" class="tag"></span>
+          </div>
+          <p id="design-overview" class="design-overview"></p>
+          <table class="components">
+            <thead>
+              <tr>
+                <th scope="col">Component</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Role</th>
+              </tr>
+            </thead>
+            <tbody id="design-components"></tbody>
+          </table>
+        </section>
 
-        <div class="deliverables">
-          <button id="generate" type="button">Generate deliverables</button>
+        <section id="deliverables" class="panel" aria-labelledby="deliverables-heading" hidden>
+          <div class="panel-head">
+            <h2 id="deliverables-heading">Deliverables</h2>
+            <span id="ready-badge" class="badge" hidden>Ready</span>
+          </div>
+          <div id="generate-row" class="generate-row">
+            <p>An architecture document, a monthly cost estimate and a Terraform skeleton, written from the design above.</p>
+            <button id="generate" type="button">Generate deliverables</button>
+          </div>
           <ul id="downloads" class="downloads" hidden></ul>
-        </div>
+          <pre id="preview" class="preview" tabindex="0" aria-label="Deliverable preview" hidden></pre>
+        </section>
 
-        <pre id="preview" class="preview" hidden></pre>
-      </section>
-    </main>
+        <section id="approach" class="panel" aria-labelledby="approach-heading" hidden>
+          <div class="panel-head">
+            <h2 id="approach-heading">Approach</h2>
+          </div>
+          <p id="approach-rationale" class="rationale"></p>
+          <div id="approach-list" class="candidates"></div>
+        </section>
+      </main>
+
+      <aside class="panel transcript-panel" aria-labelledby="conversation-heading">
+        <div class="panel-head">
+          <h2 id="conversation-heading">Interview transcript</h2>
+        </div>
+        <ol id="transcript" class="transcript"></ol>
+      </aside>
+    </div>
+
+    <div id="spinner" class="spinner" role="status" hidden>
+      <span class="spinner-dot"></span>
+      <span id="spinner-label" class="spinner-label">Working&hellip;</span>
+    </div>
 
     <script src="static/app.js"></script>
   </body>

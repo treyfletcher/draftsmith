@@ -22,7 +22,7 @@ from draftsmith.web.provider import create_app_from_env
 from draftsmith.web.store import InMemorySessionStore
 
 #: The fewest tests this tree may collect. Raise it when tests are added.
-COLLECTION_FLOOR = 14
+COLLECTION_FLOOR = 51
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -82,6 +82,14 @@ def page(browser: Browser, base_url: str) -> Iterator[Page]:
     tab = context.new_page()
     problems: list[str] = []
     tab.on("pageerror", lambda error: problems.append(f"pageerror: {error}"))
+    # A resource the policy refuses (a font from another origin, an inline
+    # style) is reported on the console, not as a page error.
+    tab.on(
+        "console",
+        lambda message: problems.append(f"console: {message.text}")
+        if message.type == "error"
+        else None,
+    )
     tab.goto(base_url + "/", wait_until="networkidle")
     expect(tab.locator("#status")).to_have_text("Stage: INTERVIEW")
     yield tab
