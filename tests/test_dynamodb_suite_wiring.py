@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -688,6 +689,25 @@ def pytest_lines(block: str) -> list[str]:
 WHOLE_TREE_LINE = re.compile(r"(?:- )?run: python -m pytest tests_dynamodb")
 
 
+#: A job environment that narrows nothing, for the samples below.
+CLEAN_ENV = "    env:\n      AWS_DEFAULT_REGION: us-east-1\n"
+
+
+def project_addopts() -> str:
+    """The ``addopts`` every pytest run in this repository picks up."""
+    with (REPO_ROOT / "pyproject.toml").open("rb") as handle:
+        options = tomllib.load(handle)["tool"]["pytest"]["ini_options"]
+    return str(options.get("addopts", ""))
+
+
+def hidden_options(workflow: str, addopts: str) -> list[str]:
+    """Ways a run could be narrowed without a flag on its command line: the
+    environment variable pytest reads options from, set anywhere in the
+    workflow, or a narrowing flag in the project's ``addopts``."""
+    found = ["PYTEST_ADDOPTS"] if "PYTEST_ADDOPTS" in workflow else []
+    return found + narrowing_in(f"pytest {addopts}")
+
+
 def runs_the_whole_tree(block: str) -> bool:
     """Every pytest line of the job runs the whole tree and ends there — so
     no ``|| true``, ``; exit 0`` or narrowing can ride along on any of them."""
@@ -766,6 +786,29 @@ class TestTheWorkflowRunsIt:
     def test_ac22_the_dynamodb_job_narrows_nothing(self) -> None:
         for line in pytest_lines(job_block("dynamodb")):
             assert narrowing_in(line) == [], line
+
+    def test_ac22_nothing_outside_the_command_line_narrows_the_run_either(self) -> None:
+        """Added in review. pytest also reads options from ``PYTEST_ADDOPTS``
+        and from the project's ``addopts``, and the tree exempts ``-k`` from
+        its floor: ``PYTEST_ADDOPTS: -k contract`` in the job's env ran 42 of
+        the 51 tests, green, with every check above still passing."""
+        assert hidden_options(WORKFLOW.read_text(encoding="utf-8"), project_addopts()) == []
+
+    @pytest.mark.parametrize(
+        ("workflow", "addopts", "found"),
+        [
+            ("    env:\n      PYTEST_ADDOPTS: -k contract\n", "-q", ["PYTEST_ADDOPTS"]),
+            ("env:\n  PYTEST_ADDOPTS: '-p no:x'\njobs:\n", "-q", ["PYTEST_ADDOPTS"]),
+            (CLEAN_ENV, "-q -k contract", ["-k"]),
+            (CLEAN_ENV, "-q --deselect a::b", ["--deselect"]),
+            (CLEAN_ENV, "-q", []),
+        ],
+        ids=["job-env", "workflow-env", "addopts-k", "addopts-deselect", "clean"],
+    )
+    def test_ac22_the_hidden_option_check_can_see_one(
+        self, workflow: str, addopts: str, found: list[str]
+    ) -> None:
+        assert hidden_options(workflow, addopts) == found
 
     @pytest.mark.parametrize(
         ("line", "flags"),
