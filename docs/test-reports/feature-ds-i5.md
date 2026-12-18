@@ -201,8 +201,8 @@ is 20 uppercase alphanumerics, which is a valid Python identifier:
 ```python
 >>> safe_class_name(exc_named("AKIAIOSFODNN7EXAMPLE"))
 'AKIAIOSFODNN7EXAMPLE'          # expected: 'ProviderError'
->>> safe_class_name(exc_named("ASIAY34FZKBOKMUTVV7A"))
-'ASIAY34FZKBOKMUTVV7A'
+>>> safe_class_name(exc_named("ASIAIOSFODNN7EXAMPLE"))
+'ASIAIOSFODNN7EXAMPLE'
 >>> safe_class_name(exc_named("FwoGZXIvYXdzEBYaDEXAMPLESESSIONTOKEN"))
 'FwoGZXIvYXdzEBYaDEXAMPLESESSIONTOKEN'
 ```
