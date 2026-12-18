@@ -199,6 +199,16 @@ condition was already true on the first look. And the suite's own
 mention — it flagged a module for listing the word among the things it
 forbids. It reads the syntax tree now.
 
+The page was then redesigned (a stage rail, the work in the centre, the
+transcript beside it), and the browser tree grew from 14 tests to 51 to hold
+it. The redesign is also the first time `web/static/` holds anything the R38
+text scans cannot read: two bundled font files, because the page's own
+`default-src 'self'` policy rules out a font host. R38 says "no external
+resources, and no third-party JS", and they are neither, but they are
+third-party bytes in a directory whose whole defence was being readable. So
+the directory is now a closed set: three scanned page files, and four font
+and licence files pinned by SHA-256.
+
 ## By the numbers
 
 Measured at the tip of `feature/ds-i5`, the fifth and final increment, except
@@ -207,7 +217,7 @@ grown since: it was 2,460 at v1.0.0, and the rest arrived with the
 post-release fixes described above.
 
 ~5,650 lines of Python plus ~950 lines of prompts, pricing data and frontend,
-guarded by ~15,400 lines of tests: **2,507 tests, running offline and
+guarded by ~15,400 lines of tests: **2,533 tests, running offline and
 credential-free in under 30 seconds**, covering all 15 acceptance criteria. 82
 commits across 5 increments and 5 PRs. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the last of them, and the last two

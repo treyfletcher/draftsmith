@@ -12,6 +12,12 @@
  * call is in flight the controls are disabled, and a retryable 502 offers a
  * button that re-sends the identical request (the server rolled the session
  * back, so replaying it is safe — R37).
+ *
+ * Layout: a stage rail on the left, the work for the current stage in the
+ * centre, the interview transcript on the right. The rail and every panel are
+ * driven from the session view alone, with one exception: the server sends
+ * the candidate list only in SELECTION, so the page keeps the list it was
+ * shown and uses it to draw the "Approach" panel once a design exists.
  */
 
 (function () {
@@ -19,11 +25,17 @@
 
   var DELIVERABLE_PREVIEWABLE = { "architecture.md": true, "cost-estimate.md": true };
 
+  /* Opened without being asked once the files exist: the total is the first
+     thing a reader wants to see. */
+  var DEFAULT_PREVIEW = "cost-estimate.md";
+
   var state = {
     sessionId: null,
     stage: null,
     busy: false,
     lastAction: null,
+    candidates: null,
+    previewing: null,
   };
 
   function el(id) {
@@ -31,6 +43,8 @@
   }
 
   var ui = {
+    newDesign: el("new-design"),
+    stages: el("stages"),
     transcript: el("transcript"),
     status: el("status"),
     spinner: el("spinner"),
@@ -38,6 +52,8 @@
     error: el("error"),
     errorMessage: el("error-message"),
     retry: el("retry"),
+    interview: el("interview"),
+    questionCount: el("question-count"),
     form: el("message-form"),
     messageLabel: el("message-label"),
     message: el("message"),
@@ -49,9 +65,15 @@
     designRegion: el("design-region"),
     designOverview: el("design-overview"),
     designComponents: el("design-components"),
+    deliverables: el("deliverables"),
+    readyBadge: el("ready-badge"),
+    generateRow: el("generate-row"),
     generate: el("generate"),
     downloads: el("downloads"),
     preview: el("preview"),
+    approach: el("approach"),
+    approachRationale: el("approach-rationale"),
+    approachList: el("approach-list"),
   };
 
   /* ---- tiny DOM helpers: text nodes only ---- */
@@ -118,6 +140,7 @@
     ui.message.disabled = busy;
     ui.send.disabled = busy;
     ui.generate.disabled = busy;
+    ui.newDesign.disabled = busy;
     var buttons = ui.candidateList.querySelectorAll("button");
     for (var i = 0; i < buttons.length; i += 1) {
       buttons[i].disabled = busy;
@@ -135,6 +158,9 @@
       failure.code + " (" + failure.status + "): " + failure.message;
     show(ui.error, true);
     show(ui.retry, failure.retryable === true && state.lastAction !== null);
+    /* The error box sits at the top of the centre column; a failure raised
+       from further down the page must not happen off screen. */
+    ui.error.scrollIntoView({ block: "nearest" });
   }
 
   function run(action, label) {
@@ -187,16 +213,39 @@
     }, "Rendering deliverables…");
   }
 
+  function markPreviewing() {
+    var items = ui.downloads.querySelectorAll("li");
+    for (var i = 0; i < items.length; i += 1) {
+      var active = items[i].getAttribute("data-file") === state.previewing;
+      items[i].className = active ? "file is-previewing" : "file";
+      var button = items[i].querySelector("button");
+      if (button) {
+        button.textContent = active ? "Previewing" : "Preview";
+        button.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+  }
+
   function previewDeliverable(name) {
+    var askedBy = state.sessionId;
     var url = sessionPath("/deliverables/" + encodeURIComponent(name));
     fetch(url)
       .then(function (response) {
+        if (!response.ok) {
+          throw new Error("the server answered " + response.status);
+        }
         return response.text();
       })
       .then(function (text) {
+        if (state.sessionId !== askedBy) {
+          /* A new design was started while this was in flight. */
+          return;
+        }
         /* Plain source text in a <pre>: no Markdown rendering, no markup. */
         ui.preview.textContent = text;
         show(ui.preview, true);
+        state.previewing = name;
+        markPreviewing();
       })
       .catch(function (failure) {
         showError({
@@ -210,6 +259,41 @@
 
   /* ---- rendering ---- */
 
+  /* Which rail step the reader is on. The engine's CANDIDATES and DESIGN
+     stages pass inside one request, so the page normally sees only INTERVIEW,
+     SELECTION and COMPLETE; the other two are mapped for completeness. */
+  function currentStep(view) {
+    if (view.stage === "CANDIDATES" || view.stage === "SELECTION") {
+      return 1;
+    }
+    if (view.stage === "DESIGN") {
+      return 2;
+    }
+    if (view.stage === "COMPLETE") {
+      return view.deliverables_ready === true ? 3 : 2;
+    }
+    return 0;
+  }
+
+  function renderRail(view) {
+    var current = currentStep(view);
+    var items = ui.stages.querySelectorAll("li");
+    for (var i = 0; i < items.length; i += 1) {
+      var done = i < current;
+      var here = i === current;
+      items[i].className = "step" + (done ? " is-done" : "") + (here ? " is-current" : "");
+      if (here) {
+        items[i].setAttribute("aria-current", "step");
+      } else {
+        items[i].removeAttribute("aria-current");
+      }
+      /* Colour alone must not carry the state: say it for a screen reader. */
+      items[i].querySelector(".step-state").textContent = done
+        ? " (done)"
+        : here ? " (current)" : "";
+    }
+  }
+
   function renderTranscript(entries) {
     clear(ui.transcript);
     entries.forEach(function (entry) {
@@ -220,6 +304,53 @@
     });
   }
 
+  function renderInterview(view) {
+    var interviewing = view.stage === "INTERVIEW";
+    show(ui.interview, interviewing);
+    show(ui.form, interviewing);
+    ui.messageLabel.textContent = interviewing
+      ? view.question || "Your answer"
+      : "Your answer";
+    if (!interviewing) {
+      return;
+    }
+    var answered = (view.transcript || []).filter(function (entry) {
+      return entry.role === "user";
+    }).length;
+    ui.questionCount.textContent = "Question " + (answered + 1);
+    ui.message.value = "";
+    ui.message.focus();
+  }
+
+  /* One candidate as a card. `onChoose` makes it a choice; `chosenId` (the
+     Approach panel) marks the one that was picked and mutes the others. */
+  function candidateCard(candidate, onChoose, chosenId) {
+    var chosen = chosenId !== undefined && candidate.id === chosenId;
+    var muted = chosenId !== undefined && !chosen;
+    var card = make("div", "candidate" + (chosen ? " is-chosen" : "") + (muted ? " is-muted" : ""));
+    var heading = make("div", "candidate-head");
+    heading.appendChild(make("h3", null, candidate.title));
+    if (chosen) {
+      heading.appendChild(make("span", "chip", "Chosen"));
+    }
+    card.appendChild(heading);
+    card.appendChild(make("p", null, candidate.summary));
+    var list = make("ul");
+    (candidate.tradeoffs || []).forEach(function (tradeoff) {
+      list.appendChild(make("li", null, tradeoff));
+    });
+    card.appendChild(list);
+    if (onChoose) {
+      var choose = make("button", null, "Choose this approach");
+      choose.type = "button";
+      choose.addEventListener("click", function () {
+        onChoose(candidate.id);
+      });
+      card.appendChild(choose);
+    }
+    return card;
+  }
+
   function renderCandidates(candidates) {
     clear(ui.candidateList);
     if (!candidates || candidates.length === 0) {
@@ -227,21 +358,7 @@
       return;
     }
     candidates.forEach(function (candidate) {
-      var card = make("div", "candidate");
-      card.appendChild(make("h3", null, candidate.title));
-      card.appendChild(make("p", null, candidate.summary));
-      var list = make("ul");
-      (candidate.tradeoffs || []).forEach(function (tradeoff) {
-        list.appendChild(make("li", null, tradeoff));
-      });
-      card.appendChild(list);
-      var choose = make("button", null, "Choose this approach");
-      choose.type = "button";
-      choose.addEventListener("click", function () {
-        selectCandidate(candidate.id);
-      });
-      card.appendChild(choose);
-      ui.candidateList.appendChild(card);
+      ui.candidateList.appendChild(candidateCard(candidate, selectCandidate));
     });
     show(ui.candidates, true);
   }
@@ -252,69 +369,101 @@
       return;
     }
     ui.designTitle.textContent = design.title;
-    ui.designRegion.textContent = "Region: " + design.region;
+    clear(ui.designRegion);
+    ui.designRegion.appendChild(make("span", "sr-only", "Region: "));
+    ui.designRegion.appendChild(document.createTextNode(design.region));
     ui.designOverview.textContent = design.overview;
     clear(ui.designComponents);
     (design.components || []).forEach(function (component) {
-      var item = make("li");
-      item.appendChild(make("span", "name", component.name));
-      item.appendChild(document.createTextNode(" "));
-      item.appendChild(make("span", "kind", "(" + component.kind + ")"));
-      item.appendChild(make("div", "summary", component.summary));
-      ui.designComponents.appendChild(item);
+      var row = make("tr");
+      var name = make("th", "name", component.name);
+      name.setAttribute("scope", "row");
+      row.appendChild(name);
+      row.appendChild(make("td", "kind", component.kind));
+      row.appendChild(make("td", "summary", component.summary));
+      ui.designComponents.appendChild(row);
     });
     show(ui.design, true);
   }
 
-  function renderDownloads(view) {
+  function renderApproach(view) {
+    clear(ui.approachList);
+    var selection = view.stage === "COMPLETE" ? view.selection : null;
+    if (!selection) {
+      show(ui.approach, false);
+      return;
+    }
+    ui.approachRationale.textContent = selection.rationale;
+    (state.candidates || []).forEach(function (candidate) {
+      ui.approachList.appendChild(candidateCard(candidate, null, selection.candidate_id));
+    });
+    show(ui.approachList, ui.approachList.firstChild !== null);
+    show(ui.approach, true);
+  }
+
+  function renderDeliverables(view) {
     clear(ui.downloads);
-    if (!view.deliverables_ready || !view.deliverables) {
+    show(ui.deliverables, view.stage === "COMPLETE" && !!view.design);
+    var ready = view.deliverables_ready === true && !!view.deliverables;
+    show(ui.readyBadge, ready);
+    show(ui.generateRow, !ready);
+    if (!ready) {
       show(ui.downloads, false);
+      show(ui.preview, false);
+      ui.preview.textContent = "";
+      state.previewing = null;
       return;
     }
     view.deliverables.forEach(function (name) {
-      var item = make("li");
-      var link = make("a", null, name);
+      var item = make("li", "file");
+      item.setAttribute("data-file", name);
+      item.appendChild(make("span", "file-name", name));
+      var actions = make("span", "file-actions");
+      var link = make("a", null, "Download");
       link.href = sessionPath("/deliverables/" + encodeURIComponent(name));
       link.setAttribute("download", name);
-      item.appendChild(link);
+      link.setAttribute("aria-label", "Download " + name);
+      actions.appendChild(link);
       if (DELIVERABLE_PREVIEWABLE[name]) {
-        var button = make("button", "secondary", "Preview");
+        actions.appendChild(document.createTextNode(" · "));
+        var button = make("button", "link", "Preview");
         button.type = "button";
+        button.setAttribute("aria-label", "Preview " + name);
         button.addEventListener("click", function () {
           previewDeliverable(name);
         });
-        item.appendChild(button);
+        actions.appendChild(button);
       }
+      item.appendChild(actions);
       ui.downloads.appendChild(item);
     });
+    markPreviewing();
     show(ui.downloads, true);
+    if (state.previewing === null && view.deliverables.indexOf(DEFAULT_PREVIEW) !== -1) {
+      previewDeliverable(DEFAULT_PREVIEW);
+    }
   }
 
   function render(view) {
+    if (view.session_id !== state.sessionId) {
+      /* A new design: nothing remembered from the last one may leak into it. */
+      state.candidates = null;
+      state.previewing = null;
+    }
     state.sessionId = view.session_id;
     state.stage = view.stage;
-
-    renderTranscript(view.transcript || []);
-    ui.status.textContent = "Stage: " + view.stage;
-
-    var interviewing = view.stage === "INTERVIEW";
-    show(ui.form, interviewing);
-    ui.messageLabel.textContent = interviewing
-      ? view.question || "Your answer"
-      : "Your answer";
-    if (interviewing) {
-      ui.message.value = "";
-      ui.message.focus();
+    if (view.candidates && view.candidates.length > 0) {
+      state.candidates = view.candidates;
     }
 
+    ui.status.textContent = "Stage: " + view.stage;
+    renderRail(view);
+    renderTranscript(view.transcript || []);
+    renderInterview(view);
     renderCandidates(view.stage === "SELECTION" ? view.candidates : null);
     renderDesign(view.stage === "COMPLETE" ? view.design : null);
-    renderDownloads(view);
-    ui.generate.disabled = view.deliverables_ready === true;
-    if (view.deliverables_ready) {
-      ui.generate.textContent = "Deliverables ready";
-    }
+    renderDeliverables(view);
+    renderApproach(view);
   }
 
   /* ---- wiring ---- */
@@ -330,6 +479,10 @@
 
   ui.generate.addEventListener("click", function () {
     generateDeliverables();
+  });
+
+  ui.newDesign.addEventListener("click", function () {
+    startSession();
   });
 
   ui.retry.addEventListener("click", function () {

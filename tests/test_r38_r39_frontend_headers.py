@@ -74,7 +74,10 @@ def static_files() -> list[Path]:
 
 
 class TestNoUnsafeSinksR38:
-    def test_r38_static_dir_holds_exactly_three_files(self) -> None:
+    def test_r38_static_dir_holds_exactly_three_top_level_files(self) -> None:
+        """These three are what the scans below read. The only other files
+        under static/ are the bundled fonts, pinned by digest in
+        test_static_page_assets.py."""
         assert [path.name for path in static_files()] == [
             "app.js",
             "index.html",
