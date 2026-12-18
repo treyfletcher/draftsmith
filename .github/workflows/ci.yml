@@ -89,3 +89,40 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Behaviour tests in a real browser (tests_browser/ — nothing deselected)
         run: python -m pytest tests_browser
+
+  # The DynamoDB store against an implementation of DynamoDB that is not ours.
+  # `tests/` runs `DynamoSessionStore` over an in-repo client double, which can
+  # only show that the store and the double agree with each other; a double
+  # that is too lenient about an expression would keep that suite green while
+  # the real API refused the call. This job runs the same store contract, from
+  # `tests_dynamodb/`, through boto3 against DynamoDB Local — in full, with
+  # nothing deselected. It is a separate job for the same reason `browser` is:
+  # the matrix job above must pass with only the `dev` extra installed and no
+  # AWS SDK (R45, R69), and boto3 comes from the `hosted` extra. The image is
+  # pinned to an exact version, never `latest`. The credentials are dummies
+  # that are valid nowhere — DynamoDB Local only needs some to be present —
+  # and the tree itself refuses to start unless the endpoint it is given is a
+  # loopback address, so it cannot reach a real AWS account. A guard in
+  # `tests/` runs in the job above and fails if this job or its tree is
+  # removed or narrowed. BLOCKING — like `browser`, and unlike `terraform`.
+  dynamodb:
+    runs-on: ubuntu-latest
+    services:
+      dynamodb-local:
+        image: amazon/dynamodb-local:2.5.2
+        ports:
+          - 8000:8000
+    env:
+      DRAFTSMITH_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
+      AWS_ACCESS_KEY_ID: notarealkey
+      AWS_SECRET_ACCESS_KEY: notarealsecret
+      AWS_DEFAULT_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (dev extra, plus boto3 from the hosted extra)
+        run: python -m pip install -e ".[dev,hosted]"
+      - name: Store contract against DynamoDB Local (tests_dynamodb/ — nothing deselected)
+        run: python -m pytest tests_dynamodb
