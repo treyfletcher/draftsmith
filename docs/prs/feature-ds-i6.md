@@ -48,6 +48,16 @@ and hosted mode issues no redirect (R52 (b)). Each changes what some of the
 tester's increment-6 tests observe; those tests are listed under "Tests that
 observe the old behaviour" and were not edited.
 
+**Status at the branch head (`136428d`; added in review).** Parts of this
+description were written before the tester's follow-up and describe the branch
+as it was then. Since: the tester updated the six tests listed under "Tests
+that observe the old behaviour" (test report, "The third amendment"), so
+nothing fails; `tests_dynamodb/` exists and the `dynamodb` CI job ran it green
+against DynamoDB Local 3.3.0 (A-m17's "exits 4 until that tree exists" no
+longer holds); and the offline suite is **4,078 passed, 6 skipped,
+4 deselected, 0 failed** on Python 3.11, 3.12 and 3.13, with 74 browser tests
+passing. Review: `docs/reviews/feature-ds-i6.md`.
+
 ## Requirements coverage
 
 | Req | Where | Notes |
@@ -66,7 +76,7 @@ observe the old behaviour" and were not edited.
 | R58 | `web/dynamo.py::WRITE_UPDATE_EXPRESSION`, `REPLACE_CONDITION_EXPRESSION`, `MARK_UPDATE_EXPRESSION`, `MARK_CONDITION_EXPRESSION` and the five builders | Names always through `ExpressionAttributeNames`, values always through `ExpressionAttributeValues`; every placeholder defined is used. Only `get_item`, `update_item`, `delete_item`. |
 | R59 | `web/dynamo.py::DynamoSessionStore.load`, `is_expired`, `purge_expired`, `is_possible_key` | `None` for absent, expired (`expires_at <= clock`) or undecodable. `purge_expired()` returns 0 and makes no call. Never raises `SessionLimitError`. An id that is empty, over 2048 bytes or not encodable as UTF-8 is absent with no call (`is_possible_key` encodes strictly). |
 | R60 | `web/dynamo.py::_invoke`, `failure_code`, `is_condition_failure`, `STORE_UNAVAILABLE_MESSAGE`, `INVALID_ITEM_LOG` | The code is read from `exc.response["Error"]["Code"]` and only selects an outcome. The client's exception is dropped before ours is raised (`__cause__` and `__context__` are both `None`). |
-| R61 | `.github/workflows/ci.yml`, job `dynamodb` (coder's share) | The double, the contract suite, `tests_dynamodb/` and the guard are the tester's. **The job fails until that tree exists** (A-m17). |
+| R61 | `.github/workflows/ci.yml`, job `dynamodb` (coder's share) | The double, the contract suite, `tests_dynamodb/` and the guard are the tester's. ~~The job fails until that tree exists~~ — the tree exists and the job is green at the head (A-m17). |
 | R62 | `web/api.py::post_deliverables`, `download_deliverable`, `get_session` (versioned branches) | Render once, mark, view with `deliverables_ready: true`; downloads re-render from the stored session; v1's answer order kept. Non-versioned branches are v1's code. |
 | R63 | `hosting/lambda_handler.py::create_handler`, `handler`, `build_dynamo_client`, `configure_logging` | Signature as pinned. `boto3`/`botocore` imported inside `build_dynamo_client` only. No `uvicorn`, no `serve()`, no socket. |
 | R64 | `hosting/lambda_handler.py::create_handler` (Mangum over the hosted app) | No translation code of ours: fidelity is Mangum's, checked by hand for the listed cases. |
@@ -372,9 +382,10 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/ruff check .                     # clean
 .venv/bin/python -m mypy                   # clean (strict, 38 files)
 .venv/bin/python -m pytest -m "not live_eval"
-# 3636 passed, 6 skipped, 4 deselected, 6 failed — the six tests listed
-# under "Tests that observe the old behaviour" (five tests; one is
-# parametrized), until the tester updates them
+# at the branch head: 4078 passed, 6 skipped, 4 deselected
+# (when the coder's fixes landed, before the tester's follow-up, this was
+# 3636 passed and 6 failed — the tests listed under "Tests that observe the
+# old behaviour")
 ```
 
 The browser tree (needs Playwright and Chromium):
