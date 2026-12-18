@@ -46,6 +46,12 @@ whose ``expires_at`` is at or before the clock answers ``None``, exactly as if
 the item were gone. There is no cap on live sessions here; what bounds a shared
 table is its throughput ceiling, which is infrastructure, not code.
 
+**Ids that cannot be keys.** A session id arrives from a URL, so it can be any
+string. DynamoDB refuses a partition key that is empty or longer than 2048
+bytes, and that refusal would otherwise surface as an outage. Such an id
+cannot name an item, so reads, deletes and the marker answer "absent" for it
+without making a call.
+
 **Failures (R60).** A failed condition is a lost race and is reported as one
 (:class:`~draftsmith.web.store.SessionConflictError` from ``replace``, ``False``
 from ``mark_deliverables_generated``). Every other exception from the client
@@ -87,6 +93,10 @@ DELIVERABLES_ATTRIBUTE: Final = "deliverables_generated"
 
 #: How long a session lives after its last write, in seconds (R57).
 DEFAULT_TTL_SECONDS: Final = 3600
+
+#: DynamoDB's upper bound on a partition-key string, in UTF-8 bytes. The lower
+#: bound is one byte.
+MAX_KEY_BYTES: Final = 2048
 
 # --- The four expressions (R58; normative content) ---------------------------
 
@@ -159,6 +169,15 @@ class DynamoClient(Protocol):
 def item_key(session_id: str) -> dict[str, Any]:
     """The ``Key`` of a session's item."""
     return {PARTITION_KEY: {"S": session_id}}
+
+
+def is_possible_key(session_id: str) -> bool:
+    """Whether DynamoDB could hold an item under this id at all.
+
+    An id outside the partition-key bounds is not a store failure waiting to
+    happen; it is an id no session has, and is answered as one.
+    """
+    return 0 < len(session_id.encode("utf-8", errors="replace")) <= MAX_KEY_BYTES
 
 
 def expiry_for(now: float, ttl_seconds: int) -> int:
@@ -430,6 +449,8 @@ class DynamoSessionStore:
         Raises:
             StoreUnavailableError: the delete failed.
         """
+        if not is_possible_key(session_id):
+            return
         request = build_delete_request(self._table_name, session_id)
         if _invoke(self._client.delete_item, request).failed:
             raise self._unavailable()
@@ -447,9 +468,13 @@ class DynamoSessionStore:
         an item past its expiry that DynamoDB has not deleted yet, and an item
         that does not decode. The last is logged as one fixed line.
 
+        An id that cannot be a key at all is absent too, and costs no call.
+
         Raises:
             StoreUnavailableError: the read failed.
         """
+        if not is_possible_key(session_id):
+            return None
         request = build_get_request(self._table_name, session_id)
         outcome = _invoke(self._client.get_item, request)
         if outcome.failed or not isinstance(outcome.response, Mapping):
@@ -495,6 +520,8 @@ class DynamoSessionStore:
             StoreUnavailableError: the write failed for a reason other than
                 the item being absent.
         """
+        if not is_possible_key(session_id):
+            return False
         request = build_mark_request(self._table_name, session_id)
         outcome = _invoke(self._client.update_item, request)
         if outcome.condition_failed:
