@@ -7,11 +7,12 @@ knowledge of that table, and it is written the way the provider adapters are
 (v1 R41): **pure functions build every request and decode every item, on plain
 dicts, and a thin shell hands them to a client it was given.**
 
-No SDK is imported here — not ``boto3``, not ``botocore`` — and nothing here
-performs I/O of its own. The client is anything with the three methods of
+No AWS SDK is imported here, in any form, and nothing here performs I/O of
+its own. The client is anything with the three methods of
 :class:`DynamoClient`, taking and returning dicts in DynamoDB's low-level wire
 shape (``{"S": …}``, ``{"N": "3"}``, ``{"BOOL": True}``). In production that is
-a ``boto3`` DynamoDB client built by the entry module; offline it is a double.
+the AWS SDK's DynamoDB client, built by the entry module; offline it is a
+double.
 
 **The item (R57).** The table's only key is the partition key ``session_id``.
 
@@ -122,7 +123,7 @@ class DynamoClient(Protocol):
     """The three DynamoDB operations the store uses, keyword-only (R56).
 
     Requests and responses are plain dicts in the low-level wire shape. The
-    parameters listed are exactly the ones the store ever sends — a ``boto3``
+    parameters listed are exactly the ones the store ever sends — the AWS SDK's
     DynamoDB client accepts them, and so does a double that models nothing
     else. ``ConditionExpression`` is sent only by ``replace`` and
     ``mark_deliverables_generated``.
@@ -315,7 +316,7 @@ def failure_code(exc: BaseException) -> str | None:
     """The AWS error code an exception carries, read from its shape.
 
     Duck-typed on ``exc.response["Error"]["Code"]`` — the mapping every
-    ``botocore`` ``ClientError`` carries — exactly as
+    AWS SDK ``ClientError`` carries — exactly as
     ``adapters/bedrock.py::failure_shape`` does, so no SDK import is needed
     here or in the tests. The code is used to *classify* and is never echoed.
     """
