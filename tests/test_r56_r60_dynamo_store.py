@@ -778,6 +778,10 @@ IMPOSSIBLE_IDS = {
     "2049-two-byte": "\u00e9" * 1024 + "k",
     "2049-four-byte": "\U0001f600" * 512 + "k",
     "huge": "k" * 100_000,
+    # R59, third amendment (S36): no UTF-8 encoding at all.
+    "unpaired-surrogate": "abc\ud800def",
+    "lone-low-surrogate": "\udfff",
+    "surrogate-in-a-uuid": "0b0e7a52-5d0c-4a8e-9f43-2f7a5c1d9e1\ud800",
 }
 POSSIBLE_IDS = {
     "2048-ascii": "k" * 2048,
@@ -793,8 +797,11 @@ class TestImpossibleIdsAC20:
         self, double: InMemoryDynamoClient, name: str  # noqa: F811
     ) -> None:
         session_id = IMPOSSIBLE_IDS[name]
-        size = len(session_id.encode("utf-8"))
-        assert size == 0 or size > 2048
+        try:
+            size = len(session_id.encode("utf-8"))
+        except UnicodeEncodeError:
+            size = -1  # not encodable at all
+        assert size in (-1, 0) or size > 2048
         store = store_over(double)
         with recorded_logs(logging.DEBUG) as records:
             assert store.load(session_id) is None
@@ -833,7 +840,9 @@ class TestImpossibleIdsAC20:
         self, double: InMemoryDynamoClient, name: str  # noqa: F811
     ) -> None:
         """Any visitor can put such an id in a URL. It is not an outage (no
-        503, nothing retryable) and it leaves no trace in a log."""
+        503, nothing retryable) and it leaves no trace in a log. Since the
+        third amendment two barriers stand in front of the client here — R55
+        (f) at the API, then R59 in the store; the test above shows each."""
         session_id = IMPOSSIBLE_IDS[name]
         http = hosted_http(double)
         base = f"/api/sessions/{session_id}"
@@ -855,21 +864,64 @@ class TestImpossibleIdsAC20:
         assert double.calls == []
         assert from_the_app(records) == []
 
-    def test_ac20_control_through_the_api_a_2048_byte_id_is_looked_up(
+    def test_ac20_control_a_2048_byte_id_reaches_the_client_from_the_store_only(
         self, double: InMemoryDynamoClient  # noqa: F811
     ) -> None:
-        response = hosted_http(double).get(f"/api/sessions/{'k' * 2048}")
-        assert response.status_code == 404
+        """Rewritten for the third amendment. It used to send a 2048-byte id
+        through the API and expect one ``get_item``; R55 (f) now refuses that
+        id at the API, because ``new_session_id()`` cannot produce it. The
+        control it carried — the key bound is a bound and not "refuse
+        everything" — is made where the bound lives, on the store: there the
+        same id does reach the client. Through the API the control is a
+        well-formed id that names no session, which is looked up once."""
+        store_over(double).load("k" * 2048)
+        assert double.operations() == ["get_item"]
+        double.calls.clear()
+        http = hosted_http(double)
+        refused = http.get(f"/api/sessions/{'k' * 2048}")
+        assert refused.status_code == 404 and error_of(refused)["code"] == "unknown_session"
+        assert double.calls == [], "R55 (f): refused before the store"
+        well_formed = http.get(f"/api/sessions/{UNKNOWN}")
+        assert well_formed.status_code == 404
+        assert error_of(well_formed)["code"] == "unknown_session"
         assert double.operations() == ["get_item"]
 
     def test_r60_without_the_shortcut_such_an_id_would_have_been_an_outage(
         self, double: InMemoryDynamoClient, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:
-        """What the shortcut prevents, shown by removing it: the backend
-        refuses the key, R60 calls that unavailable, and a visitor gets a
-        retryable 503 and a log line at will. (The double refuses such a key
-        as DynamoDB does; the shared contract holds it to that.)"""
+        """What the store's shortcut prevents, shown by removing it — now at
+        the store, where it is the barrier (R59: the second barrier, for
+        direct callers). The double refuses the key as AWS documents
+        DynamoDB doing (S38: not asserted against DynamoDB Local), R60 calls
+        that unavailable, and the caller gets ``StoreUnavailableError`` and a
+        log line.
+
+        Rewritten for the third amendment: it used to show this through the
+        API, which R55 (f) now answers first. That is shown separately below."""
         monkeypatch.setattr(dynamo, "is_possible_key", lambda session_id: True)
+        store = store_over(double)
+        with recorded_logs(logging.INFO) as records, pytest.raises(StoreUnavailableError):
+            store.load("k" * 2049)
+        assert double.operations() == ["get_item"]
+        assert [record.getMessage() for record in records] == [dynamo.STORE_FAILURE_LOG]
+
+    def test_r55f_the_api_refuses_such_an_id_before_the_store_whatever_the_store_does(
+        self, double: InMemoryDynamoClient, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """The first barrier. With the store's shortcut removed, the API
+        still answers 404 with no client call and no log, because R55 (f)
+        refuses the id first. And the control that it is R55 (f) doing it:
+        with that check also removed, the same request is the 503 above."""
+        from draftsmith.web import api
+
+        monkeypatch.setattr(dynamo, "is_possible_key", lambda session_id: True)
+        with recorded_logs(logging.INFO) as records:
+            response = hosted_http(double).get(f"/api/sessions/{'k' * 2049}")
+        assert response.status_code == 404
+        assert error_of(response)["code"] == "unknown_session"
+        assert double.calls == [] and from_the_app(records) == []
+
+        monkeypatch.setattr(api, "is_session_id", lambda session_id: True)
         with recorded_logs(logging.INFO) as records:
             response = hosted_http(double).get(f"/api/sessions/{'k' * 2049}")
         assert response.status_code == 503
