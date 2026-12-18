@@ -53,12 +53,19 @@ from draftsmith.web.api import (
     handle_api_error,
     handle_deliverable_error,
     handle_missing_design,
+    handle_session_conflict,
     handle_session_limit,
     handle_stage_error,
+    handle_store_unavailable,
     handle_unknown_candidate,
     handle_wrong_stage,
 )
-from draftsmith.web.store import SessionLimitError, SessionStore
+from draftsmith.web.store import (
+    SessionConflictError,
+    SessionLimitError,
+    SessionStore,
+    StoreUnavailableError,
+)
 
 #: The exact policy R39 pins, byte for byte.
 CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
@@ -355,6 +362,8 @@ def create_app(
     app.add_exception_handler(UnknownCandidateError, handle_unknown_candidate)
     app.add_exception_handler(MissingDesignError, handle_missing_design)
     app.add_exception_handler(SessionLimitError, handle_session_limit)
+    app.add_exception_handler(SessionConflictError, handle_session_conflict)
+    app.add_exception_handler(StoreUnavailableError, handle_store_unavailable)
     app.add_exception_handler(StageError, handle_stage_error)
     app.add_exception_handler(DeliverableError, handle_deliverable_error)
     app.add_exception_handler(BodyTooLargeError, handle_body_too_large)

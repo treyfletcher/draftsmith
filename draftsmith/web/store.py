@@ -11,6 +11,17 @@ so a caller that keeps mutating the object it handed in cannot reach into
 stored state. Callers must in turn treat what :meth:`get` returns as read-only
 and mutate a copy of it — which is exactly the R37 discipline the API layer
 applies on every engine-invoking request.
+
+**Stores shared between processes (hosted demo, R54).** A store that several
+processes write to cannot rely on the API layer's in-process lock, so it offers
+more than :class:`SessionStore`: :class:`VersionedSessionStore` adds a read that
+returns the session together with its version, a conditional write that refuses
+when the version has moved, and a persisted "deliverables were generated"
+marker. The API asks a store whether it is versioned and commits accordingly;
+:class:`InMemorySessionStore` is deliberately *not* versioned, so localhost mode
+keeps v1's lock-and-``put`` path unchanged. Nothing in this module talks to a
+network or an SDK: the DynamoDB implementation lives in
+:mod:`draftsmith.web.dynamo`.
 """
 
 from __future__ import annotations
@@ -18,15 +29,26 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from draftsmith.core.models import Session
+from draftsmith.llm.client import single_line
 
 #: Per-session lifetime in seconds (R33 default; constructor-configurable).
 DEFAULT_TTL_SECONDS = 3600.0
 
 #: Most live sessions the store will hold (R33 default; constructor-configurable).
 DEFAULT_MAX_SESSIONS = 100
+
+#: What :class:`StoreUnavailableError` says when its raiser supplies nothing.
+STORE_UNAVAILABLE_MESSAGE = "the session store could not complete the operation"
+
+#: What :class:`SessionConflictError` says. Fixed: it never names the session.
+SESSION_CONFLICT_MESSAGE = "the stored session changed since it was read"
+
+#: Longest :class:`StoreUnavailableError` message (the R42 cap, applied here too).
+MAX_STORE_MESSAGE_CHARS = 200
 
 
 def new_session_id() -> str:
@@ -50,6 +72,36 @@ class SessionLimitError(Exception):
     def __init__(self, max_sessions: int) -> None:
         self.max_sessions = max_sessions
         super().__init__(f"session limit reached ({max_sessions} live sessions)")
+
+
+class SessionConflictError(Exception):
+    """A conditional write lost: the stored version is not the expected one (R54).
+
+    Raised by :meth:`VersionedSessionStore.replace`, in which case nothing was
+    written. The API maps it to 409 ``session_conflict`` with
+    ``retryable: true`` (R53): the caller's request was computed against a
+    session that has since moved on, and sending it again runs it against the
+    new state. The message is fixed text and names no session.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(SESSION_CONFLICT_MESSAGE)
+
+
+class StoreUnavailableError(Exception):
+    """The store could not be read or written at all (R54).
+
+    Throttling, a timeout, a permission failure — anything that is not a lost
+    conditional write. The API maps it to 503 ``store_unavailable`` with
+    ``retryable: true`` and its own fixed message (R53); ``message`` here is for
+    the server side only, and is a sanitized single line: a store builds it
+    from its own constants, never from text its backend supplied (R60).
+    """
+
+    def __init__(self, message: str = STORE_UNAVAILABLE_MESSAGE) -> None:
+        flattened = single_line(message)[:MAX_STORE_MESSAGE_CHARS]
+        super().__init__(flattened)
+        self.message = flattened
 
 
 class SessionStore(Protocol):
@@ -77,6 +129,60 @@ class SessionStore(Protocol):
 
     def purge_expired(self) -> int:
         """Drop every expired session and return how many were dropped."""
+        ...
+
+
+@dataclass(frozen=True)
+class SessionRecord:
+    """A stored session, the version it was read at, and its marker (R54).
+
+    ``version`` is what :meth:`VersionedSessionStore.replace` must be given to
+    overwrite exactly this state and no later one. It travels with the session
+    rather than being remembered inside the store object, so a commit is
+    correct however many processes share the store.
+    """
+
+    session: Session
+    version: int
+    deliverables_generated: bool
+
+
+@runtime_checkable
+class VersionedSessionStore(SessionStore, Protocol):
+    """A :class:`SessionStore` that can be shared between processes (R54).
+
+    ``runtime_checkable`` because the API decides its commit strategy by asking
+    the store what it can do (``isinstance(store, VersionedSessionStore)``)
+    rather than by asking which mode it runs in (R55).
+    """
+
+    def load(self, session_id: str) -> SessionRecord | None:
+        """The live session with its version and marker, or ``None``.
+
+        Raises:
+            StoreUnavailableError: the store could not be read.
+        """
+        ...
+
+    def replace(self, session: Session, *, expected_version: int) -> None:
+        """Overwrite the stored session only if it is still at ``expected_version``.
+
+        Raises:
+            SessionConflictError: the stored version is not ``expected_version``
+                (or the session is gone); nothing was written.
+            StoreUnavailableError: the store could not be written.
+        """
+        ...
+
+    def mark_deliverables_generated(self, session_id: str) -> bool:
+        """Record that this session's deliverables were generated.
+
+        Returns:
+            ``False`` when the session no longer exists; never creates one.
+
+        Raises:
+            StoreUnavailableError: the store could not be written.
+        """
         ...
 
 
