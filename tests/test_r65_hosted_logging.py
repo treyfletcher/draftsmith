@@ -527,7 +527,7 @@ class TestFrameLocations:
         assert hosted.frame_locations(None) == "an unknown location"
 
 
-# --- "Exactly three log statements" ------------------------------------------------------------------
+# --- "Exactly three log statements" -------------------------------------------------------------
 
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log", "fatal"}
 
