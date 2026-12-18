@@ -673,7 +673,26 @@ def job_block(name: str, text: str | None = None) -> str:
 
 
 def pytest_lines(block: str) -> list[str]:
-    return [line.strip() for line in block.splitlines() if "pytest" in line and "run" in line]
+    """The job's lines that run pytest. A YAML comment runs nothing, so it is
+    not one of them (review: a commented-out line used to satisfy the check
+    below on its own)."""
+    return [
+        line.strip()
+        for line in block.splitlines()
+        if "pytest" in line and "run" in line and not line.strip().startswith("#")
+    ]
+
+
+#: The one shape a pytest line of the job may have: the whole tree, and
+#: nothing after it that could change the step's exit status.
+WHOLE_TREE_LINE = re.compile(r"(?:- )?run: python -m pytest tests_dynamodb")
+
+
+def runs_the_whole_tree(block: str) -> bool:
+    """Every pytest line of the job runs the whole tree and ends there — so
+    no ``|| true``, ``; exit 0`` or narrowing can ride along on any of them."""
+    lines = pytest_lines(block)
+    return bool(lines) and all(WHOLE_TREE_LINE.fullmatch(line) for line in lines)
 
 
 NARROWING_FLAGS = (" -m ", " -k ", "--deselect", "--ignore", "--co", "--collect-only", " -x ")
@@ -718,6 +737,31 @@ class TestTheWorkflowRunsIt:
         lines = pytest_lines(job_block("dynamodb"))
         assert lines, "the dynamodb job never invokes pytest"
         assert any(re.search(r"pytest tests_dynamodb\s*$", line) for line in lines), lines
+        assert runs_the_whole_tree(job_block("dynamodb")), lines
+
+    @pytest.mark.parametrize(
+        ("steps", "whole"),
+        [
+            ("      - run: python -m pytest tests_dynamodb\n", True),
+            ("      - name: Contract\n        run: python -m pytest tests_dynamodb\n", True),
+            (
+                "      # run: python -m pytest tests_dynamodb\n"
+                "      - run: python -m pytest tests_dynamodb || true\n",
+                False,
+            ),
+            ("      - run: python -m pytest tests_dynamodb; exit 0\n", False),
+            ("      - run: python -m pytest tests_dynamodb -k contract\n", False),
+            ("      # run: python -m pytest tests_dynamodb\n      - run: echo skipped\n", False),
+        ],
+        ids=["bare", "named", "comment-and-swallowed", "exit-0", "narrowed", "comment-only"],
+    )
+    def test_ac22_the_whole_tree_check_can_see_a_job_that_cannot_fail(
+        self, steps: str, whole: bool
+    ) -> None:
+        """Added in review. A commented-out line used to satisfy the check
+        above while the real step swallowed pytest's exit status."""
+        sample = "jobs:\n  dynamodb:\n    runs-on: ubuntu-latest\n    steps:\n" + steps
+        assert runs_the_whole_tree(job_block("dynamodb", sample)) is whole
 
     def test_ac22_the_dynamodb_job_narrows_nothing(self) -> None:
         for line in pytest_lines(job_block("dynamodb")):
