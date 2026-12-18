@@ -185,9 +185,10 @@ unedited.
   the standard chain.
 - **A-m17 (the `dynamodb` job)** — *for the tester and the PM*: the job runs
   `python -m pytest tests_dynamodb` and **exits 4 until that tree exists**. The
-  image is pinned as `amazon/dynamodb-local:2.5.2`; Docker Hub is not reachable
-  from the build sandbox, so the tag is from memory and unverified, and a wrong
-  tag fails the job at container start rather than passing. The service has no
+  image is pinned as `amazon/dynamodb-local:3.3.0`, a tag the coordinator
+  confirmed on Docker Hub's tag list; Docker Hub is not reachable from the
+  build sandbox, so the job has not been run against it here, and a wrong tag
+  fails the job at container start rather than passing. The service has no
   health check (the image is not known to ship a probe tool); the tree's own
   start-up should wait for the endpoint. The dummy access key id is letters
   only (`notarealkey`) because recent DynamoDB Local versions are documented
