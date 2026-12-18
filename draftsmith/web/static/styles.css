@@ -17,6 +17,16 @@
   box-sizing: border-box;
 }
 
+/* `hidden` is how app.js hides the spinner, the composer, the error box and
+   the panels. The browser's own `[hidden] { display: none }` loses to any
+   author rule that sets `display`, and several below do (`.spinner`,
+   `.composer`, `.downloads`), so without this rule `node.hidden = true` did
+   nothing on exactly those elements: the spinner showed while idle and the
+   answer box stayed live after the interview. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   padding: 0 1rem 3rem;
