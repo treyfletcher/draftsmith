@@ -87,29 +87,28 @@ class Wire:
             name.decode("latin-1").lower(): value.decode("latin-1")
             for name, value in scope["headers"]
         }
+        # Read the whole body first, then hand it on: a route that takes no
+        # body never asks for one, and the record must be of what was sent.
         chunks: list[bytes] = []
-        complete = False
-
-        async def recording_receive() -> Any:
-            nonlocal complete
+        while True:
             message = await receive()
-            if message["type"] == "http.request":
-                chunks.append(message.get("body", b""))
-                complete = complete or not message.get("more_body", False)
-            return message
+            if message["type"] != "http.request":
+                break
+            chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+        self.posts.append(ReceivedPost(scope["path"], headers.get(HEADER), body))
+        replayed = False
 
-        try:
-            await self.app(scope, recording_receive, send)
-        finally:
-            # A route that takes no body never reads one; drain it so the
-            # record is of what was sent, not of what was read.
-            while not complete:
-                message = await receive()
-                if message["type"] != "http.request":
-                    break
-                chunks.append(message.get("body", b""))
-                complete = not message.get("more_body", False)
-            self.posts.append(ReceivedPost(scope["path"], headers.get(HEADER), b"".join(chunks)))
+        async def replay() -> Any:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 def mismatches(posts: list[ReceivedPost]) -> list[str]:

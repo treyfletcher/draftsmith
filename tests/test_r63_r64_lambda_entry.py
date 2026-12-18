@@ -78,14 +78,27 @@ def lowered(headers: Mapping[str, str]) -> dict[str, str]:
     return {name.lower(): value for name, value in headers.items()}
 
 
+def on_one_clock(handler: Any) -> Any:
+    """Put a built handler's store on a fixed clock.
+
+    ``create_handler`` builds its store on the wall clock and offers no way to
+    inject another. Two worlds that are compared write ``expires_at`` a moment
+    apart, so across a second boundary their tables would differ by one.
+    """
+    handler.app.state.context.store._clock = lambda: 1_800_000_000.0
+    return handler
+
+
 class Pair:
     """Two identical worlds: one answers events, the other ``TestClient``."""
 
     def __init__(self, entry: ModuleType, client: InMemoryDynamoClient) -> None:
         self.event_table = client
         self.http_table = copy.deepcopy(client)
-        self.handler = entry.create_handler(HOSTED_ENVIRON, self.event_table)
-        self.http = TestClient(entry.create_handler(HOSTED_ENVIRON, self.http_table).app)
+        self.handler = on_one_clock(entry.create_handler(HOSTED_ENVIRON, self.event_table))
+        self.http = TestClient(
+            on_one_clock(entry.create_handler(HOSTED_ENVIRON, self.http_table)).app
+        )
 
     def compare(
         self,
@@ -117,7 +130,7 @@ def pair(
 ) -> Pair:
     """Both worlds start from one table holding three sessions, and both mint
     the same id for the next session created."""
-    seeding = TestClient(entry.create_handler(HOSTED_ENVIRON, double).app)
+    seeding = TestClient(on_one_clock(entry.create_handler(HOSTED_ENVIRON, double)).app)
     pair_ids = {
         "generated": to_generated(seeding)["session_id"],
         "selecting": to_selection(seeding)["session_id"],

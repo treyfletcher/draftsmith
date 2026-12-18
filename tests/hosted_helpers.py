@@ -284,7 +284,11 @@ def asgi_request(
     async def receive() -> dict[str, Any]:
         if pending:
             return pending.pop(0)
-        return {"type": "http.disconnect"}
+        # The client stays connected: a real server's receive() blocks here
+        # until the peer goes away. Answering "disconnected" at once makes a
+        # file response stop before it has sent a byte.
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
 
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
