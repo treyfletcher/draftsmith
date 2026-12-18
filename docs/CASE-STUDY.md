@@ -199,6 +199,16 @@ condition was already true on the first look. And the suite's own
 mention — it flagged a module for listing the word among the things it
 forbids. It reads the syntax tree now.
 
+The page was then redesigned (a stage rail, the work in the centre, the
+transcript beside it), and the browser tree grew from 14 tests to 51 to hold
+it. The redesign is also the first time `web/static/` holds anything the R38
+text scans cannot read: two bundled font files, because the page's own
+`default-src 'self'` policy rules out a font host. R38 says "no external
+resources, and no third-party JS", and they are neither, but they are
+third-party bytes in a directory whose whole defence was being readable. So
+the directory is now a closed set: three scanned page files, and four font
+and licence files pinned by SHA-256.
+
 ## By the numbers
 
 Measured at the tip of `feature/ds-i5`, the fifth and final increment, except

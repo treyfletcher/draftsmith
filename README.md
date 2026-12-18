@@ -28,6 +28,12 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 Open <http://127.0.0.1:8000>, answer three questions with anything at all, pick
 one of the two candidate architectures, and download the three files.
 
+The page is laid out as a workbench: a rail on the left shows which of the four
+steps you are on (interview, options, design, deliverables), the work for that
+step is in the centre, and the interview transcript stays on the right. Once
+the files are generated the cost estimate opens in place, and **New design**
+starts the interview over. In a narrow window it folds to one column.
+
 The demo model does not read your answers — it says so, in the transcript and
 in the documents it produces, so a demo artifact can never be mistaken for a
 real one. It *does* honour your choice: pick the serverless option and the
@@ -135,7 +141,10 @@ own text into Markdown, HCL and a web page:
   resource name or an attribute value.
 - **The browser.** The chat page is one vanilla-JS file with no build step and
   no third-party code; every dynamic string reaches the DOM through
-  `textContent`. Every response carries
+  `textContent`. Nothing is fetched from another origin: its two typefaces
+  (Inter and JetBrains Mono, OFL-1.1) are files in the package, and every file
+  in that directory is pinned by SHA-256 in `tests/test_static_page_assets.py`.
+  Every response carries
   `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; form-action 'self'`
   and `X-Content-Type-Options: nosniff`.
 - **Key hygiene.** Credentials come only from the environment and the IAM
@@ -211,6 +220,13 @@ engine instead:
 .venv/bin/pip install playwright && .venv/bin/playwright install chromium
 .venv/bin/python -m pytest tests_browser
 ```
+
+Besides those two defects it covers the layout itself: which step the rail
+marks at each stage, the three columns and their one-column fold, that the
+bundled typefaces are the ones the glyphs are drawn in, the deliverable
+previews, that **New design** leaves nothing of the last design behind, and
+that markup or a 400-character word in a session view creates no element and
+does not widen the page.
 
 It is a separate tree with its own blocking CI job, not a marker, because the
 offline suite must pass with only the `dev` extra installed. That job deselects
