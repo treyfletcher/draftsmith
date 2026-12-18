@@ -17,7 +17,12 @@ the same routes, engine, deliverables and page, with four differences.
    plus HSTS and ``X-Robots-Tag``, plus exactly one ``Cache-Control``: static
    files that were actually served may be cached, and *everything else* —
    every API answer, the page, the downloads, every error — is ``no-store``.
-4. **Nothing a visitor typed reaches a log (R65).** An exception that escapes
+4. **No HTML file is served under ``/static/`` (R52 (a)).** ``GET /`` is
+   the only URL that serves the page. The static mount refuses any file whose
+   name ends in ``.html`` or ``.htm``, decided on the file it resolved rather
+   than on the request string, so ``/static/index.html`` — which would be the
+   unmodified page, localhost banner and all — is a 404 however it is spelled.
+5. **Nothing a visitor typed reaches a log (R65).** An exception that escapes
    the app is answered with the bare 500 and logged as one line of fixed text,
    a guarded class name and code locations. It is not re-raised to whatever
    runs the app, whose logger would print its message.
@@ -38,11 +43,15 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import TracebackType
-from typing import Final
+from typing import Any, Final
 
 from fastapi import FastAPI
+from starlette.exceptions import HTTPException
+from starlette.responses import Response
+from starlette.routing import Mount
+from starlette.staticfiles import PathLike, StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from draftsmith.llm.client import single_line
@@ -173,6 +182,43 @@ def hosted_page(index_html: bytes) -> bytes:
     if page.count(hosted) != 1:
         raise HostedPageError("index.html already contains the hosted posture element")
     return page
+
+
+# --- No HTML under /static/ (R52 (a)) -----------------------------------------
+
+#: File-name endings the hosted static mount never serves, compared case-insensitively.
+HTML_SUFFIXES: Final = (".html", ".htm")
+
+#: The name the factory gives the static mount; the hosted factory finds it by it.
+STATIC_MOUNT_NAME: Final = "static"
+
+
+def is_html_file(path: PathLike) -> bool:
+    """Whether a file's name ends in ``.html`` or ``.htm``, in any case. Pure."""
+    return PurePath(path).name.casefold().endswith(HTML_SUFFIXES)
+
+
+class NoHtmlStaticFiles(StaticFiles):
+    """The static mount, minus every HTML file (R52 (a), BUG-12).
+
+    :meth:`file_response` is where the static handler serves a regular file it
+    has already resolved — dot segments removed, doubled slashes collapsed,
+    percent-encoding decoded, symlinks followed to their target — for ``GET``
+    and ``HEAD`` alike and before any conditional-request handling. Refusing
+    there, on the resolved path, means no spelling of a request can reach an
+    HTML file and no HTML file added later can be served. The refusal is the
+    same ``HTTPException(404)`` the mount raises for a missing file, so it is
+    answered in the R36 shape (``not_found``) and marked ``no-store``.
+
+    The remaining arguments are passed through untouched; they are taken as
+    ``*args`` so this module need not import ``os`` for their types (the
+    hosted module imports nothing that could read the environment).
+    """
+
+    def file_response(self, full_path: PathLike, *args: Any, **kwargs: Any) -> Response:
+        if is_html_file(full_path):
+            raise HTTPException(status_code=404)
+        return super().file_response(full_path, *args, **kwargs)
 
 
 # --- Response headers (R51) --------------------------------------------------
@@ -343,7 +389,7 @@ def create_hosted_app(
     """
     assets = static_dir if static_dir is not None else STATIC_DIR
     page = hosted_page((assets / "index.html").read_bytes())
-    return assemble_app(
+    app = assemble_app(
         DemoLLMClient(),
         store,
         pricing_source=pricing_source,
@@ -351,4 +397,31 @@ def create_hosted_app(
         page=page,
         outermost=hosted_outermost,
         description=HOSTED_DESCRIPTION,
+    )
+    _refuse_static_html(app, assets)
+    return app
+
+
+def _refuse_static_html(app: FastAPI, assets: Path) -> None:
+    """Swap the static mount's handler for one that serves no HTML (R52 (a)).
+
+    The mount keeps its path and name, so the route table is the localhost
+    app's (R51: hosted mode adds no route). Fails closed: if the assembly ever
+    stops producing exactly one mount by that name, no hosted app is built.
+
+    Raises:
+        RuntimeError: the static mount was not found exactly once.
+    """
+    routes = app.router.routes
+    found = [
+        index
+        for index, route in enumerate(routes)
+        if isinstance(route, Mount) and route.name == STATIC_MOUNT_NAME
+    ]
+    if len(found) != 1:
+        raise RuntimeError("the hosted app could not find its static mount")
+    mount = routes[found[0]]
+    assert isinstance(mount, Mount)
+    routes[found[0]] = Mount(
+        mount.path, app=NoHtmlStaticFiles(directory=assets), name=STATIC_MOUNT_NAME
     )
