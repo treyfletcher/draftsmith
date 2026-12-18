@@ -499,6 +499,34 @@ class TestHeadersReplaceNotAppendR51:
             "private",
         ]
 
+    @staticmethod
+    async def crashing(scope: Scope, receive: Receive, send: Send) -> None:
+        """An inner app that raises before it has sent anything."""
+        raise RuntimeError("zq-41c7 raised before any response")
+
+    @pytest.mark.parametrize(
+        ("path", "cache"), [("/api/sessions/abc", NO_STORE), ("/static/app.js", NO_STORE)]
+    )
+    def test_r51_a_500_made_by_the_outside_layers_themselves_carries_the_headers(
+        self, path: str, cache: str
+    ) -> None:
+        """R51: the headers sit at the outermost layer "so they cover
+        responses the routes did not generate", the last-resort 500 included.
+        Here nothing inside answers at all, so the 500 is the containment
+        layer's own — and it must still be stamped, which it is only if the
+        header layer is outside the containment layer and not the other way
+        round. (Found by mutation: through the whole app the framework always
+        answers first, and the order of the two layers cannot be seen.)"""
+        response = asgi_request(hosted.hosted_outermost(self.crashing), "GET", path)
+        assert response.status == 500
+        assert response.body == (
+            b'{"error":{"code":"internal_error","message":"internal error","retryable":false}}'
+        )
+        for name, value in HOSTED_FIXED_HEADERS.items():
+            assert response.header_values(name) == [value]
+        assert response.header_values("cache-control") == [cache]
+        assert b"zq-41c7" not in response.body
+
     def test_r51_the_default_layer_is_still_v1s(self) -> None:
         """``per_response`` is hosted mode's hook; without it the middleware
         stamps the two R39 headers and touches nothing else."""

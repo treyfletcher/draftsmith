@@ -578,12 +578,22 @@ class TestHandlerCachingR63:
 
 
 def module_scope_imports(tree: ast.Module) -> set[str]:
+    """Every import that runs when the module is imported: anything not
+    inside a function body — including one tucked into a ``try``, an ``if``
+    or a class body, which a look at the top-level statements alone misses."""
     found: set[str] = set()
-    for node in tree.body:
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            return
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             found.add(node.module or "")
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
     return found
 
 
@@ -644,6 +654,25 @@ class TestEntryModuleImportsR63:
         )
         assert module_scope_imports(sample) == {"boto3", "botocore.config"}
         assert imports_by_function(sample) == {"create_handler": {"uvicorn"}}
+
+    @pytest.mark.parametrize(
+        "sample",
+        [
+            "try:\n    import boto3\nexcept ImportError:\n    boto3 = None\n",
+            "if True:\n    import boto3\n",
+            "class Holder:\n    import boto3\n",
+            "with open('x') as f:\n    import boto3\n",
+            "for _ in range(1):\n    import boto3\n",
+        ],
+        ids=["try", "if", "class", "with", "for"],
+    )
+    def test_r63_an_import_guarded_at_module_scope_is_still_at_module_scope(
+        self, sample: str
+    ) -> None:
+        """Found by mutation: an SDK import wrapped in ``try``/``except
+        ImportError`` at the top of the module runs at import all the same,
+        and passes every behavioural check where the SDK is not installed."""
+        assert module_scope_imports(ast.parse(sample)) >= {"boto3"}
 
     def test_r63_hosting_is_not_a_package_and_the_module_has_one_name(
         self, entry: ModuleType

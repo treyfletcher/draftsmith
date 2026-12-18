@@ -77,6 +77,25 @@ def escape_hatches(source: str) -> list[str]:
     return used
 
 
+def imported_at_import(source: str) -> set[str]:
+    """Top-level names of every module imported when the file itself is
+    imported: any import outside a function body, however it is wrapped."""
+    found: set[str] = set()
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            return
+        if isinstance(node, ast.Import):
+            found.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            found.add((node.module or "").split(".")[0])
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(ast.parse(source))
+    return found
+
+
 def declared_floor() -> int:
     conftest = (TREE / "conftest.py").read_text(encoding="utf-8")
     floor = re.search(r"^COLLECTION_FLOOR = (\d+)$", conftest, flags=re.MULTILINE)
@@ -202,17 +221,23 @@ class TestTheTreeExists:
         missing SDK surfaces as test errors, never as a collection that
         quietly found nothing."""
         for path in sorted(TREE.glob("*.py")):
-            for node in ast.parse(path.read_text(encoding="utf-8")).body:
-                names = (
-                    [alias.name for alias in node.names]
-                    if isinstance(node, ast.Import)
-                    else [node.module or ""]
-                    if isinstance(node, ast.ImportFrom)
-                    else []
-                )
-                assert not any(
-                    name.split(".")[0] in {"boto3", "botocore"} for name in names
-                ), path.name
+            at_import = imported_at_import(path.read_text(encoding="utf-8"))
+            assert not at_import & {"boto3", "botocore"}, path.name
+
+    @pytest.mark.parametrize(
+        ("sample", "found"),
+        [
+            ("import boto3\n", True),
+            ("from botocore.config import Config\n", True),
+            ("try:\n    import boto3\nexcept ImportError:\n    boto3 = None\n", True),
+            ("if True:\n    import botocore.exceptions\n", True),
+            ("class Holder:\n    import boto3\n", True),
+            ("def fixture():\n    import boto3\n    return boto3\n", False),
+            ("X = lambda: __import__('json')\nimport json\n", False),
+        ],
+    )
+    def test_the_module_scope_scan_sees_a_guarded_import(self, sample: str, found: bool) -> None:
+        assert bool(imported_at_import(sample) & {"boto3", "botocore"}) is found
 
     def test_the_tree_does_not_run_the_contract_against_the_double(self) -> None:
         for path in sorted(TREE.glob("*.py")):
