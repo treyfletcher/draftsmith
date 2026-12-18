@@ -3,8 +3,17 @@
 Tester: tester-agent
 Date: 2026-12-18
 Spec: `docs/specs/draftsmith-hosted-demo.md` (APPROVED, with its Amendments)
-Scope: increment 6 only — AC16 to AC26 over R47–R69. Nothing was written for
-increments 7 and 8.
+Scope: increment 6 only — AC16 to AC26 and AC38 over R47–R69. Nothing was
+written for increments 7 and 8.
+
+**Follow-up (third amendment, `637397c`).** The PM ruled on BUG-12 and S35–S41
+and the coder implemented the rulings (`a766fd9`, `7f9bef5`, `d5248b1`).
+BUG-12 is fixed. Six tests asserted behaviour the amendment changed; each is
+accounted for under "The third amendment" below. New coverage for R52 (a) and
+(b), R55 (f), the R59 UTF-8 case, S40 and AC38 is in the coverage table, the
+new mutants in the mutation table, the rulings beside each flag. Where this
+report's first version says something the follow-up changed, the text below
+says so in place.
 
 **`tests_dynamodb/` has not been executed against DynamoDB Local.** Docker Hub,
 the AWS download host and Maven Central are all blocked from the sandbox this
@@ -18,6 +27,26 @@ R61 asks for. The first run against DynamoDB Local will be the `dynamodb` job
 on GitHub; what could differ there is listed under "The DynamoDB tree" below.
 
 ## Result summary
+
+**At the branch head (after the follow-up):**
+
+- **Offline (`tests/`), identical on Python 3.11.18, 3.12.3 and 3.13.18, with
+  every credential variable unset and neither SDK installed: 4,078 passed,
+  6 skipped, 4 deselected, 0 failed, 0 xfailed (4,088 collected).** No
+  strict expected-failure names a bug, and the zero-known-bugs test passes
+  unedited (S37's rule for the merged head).
+- **Browser: 74 passed**, floor 74, unchanged by the rulings (the hosted page
+  loads its assets from `/static/*.css|js|woff2`, follows no redirect and uses
+  only canonical session ids).
+- **`tests_dynamodb/`: 51 collected, floor 51, 51 passed against the `moto`
+  stand-in** on 3.12 and 3.13. Still **not run against DynamoDB Local**. No
+  change was needed: its session ids are canonical.
+- `ruff check .` clean; `mypy` clean.
+- **No open bug.** BUG-12 fixed in `a766fd9`.
+- Mutation check: 18 more mutants for the three new rules and 2 controls; all
+  18 killed, both controls survive.
+
+**At the end of the first pass (`52a8ae4`), kept for the record:**
 
 - **Offline (`tests/`), identical on Python 3.11.18, 3.12.3 and 3.13.18, with
   every credential variable unset and neither SDK installed:
@@ -62,6 +91,37 @@ at that one commit; and `69c1609` left one over-long comment line that `ruff`
 rejects, fixed in `56f1554`. Every other commit leaves `tests/` in the state
 described above. The CASE-STUDY count was updated in each commit that changed
 it, not in one final commit.
+
+In the follow-up the count was updated once, in the last commit, as the
+coordinator asked and as the spec's Ordering rule describes ("updated by the
+tester as the last step of each increment"). So the follow-up's intermediate
+commits — `d69aff4`, `ebb4cc4`, `77677bd` and the report commit — fail
+`test_t14_the_stated_test_count_matches_the_repository` and nothing else; the
+head passes in full. Strictly, S37's rule permits a red intermediate commit
+only on the zero-known-bugs test; the PM may want the rule to name the count
+test as well, or the tester to update the count in every commit as in the
+first pass.
+
+## The third amendment: the six tests that observed the old behaviour
+
+Verified, not taken from the PR description: at `6e35ad7` the offline suite was
+6 failed, 3,636 passed on 3.13, and the six were exactly the coder's list.
+None of the six was weakened; each now asserts the amended requirement and
+keeps its control.
+
+| # | Test | Why it failed | What it is now |
+| --- | --- | --- | --- |
+| 1 | `test_r50_r52_hosted_http.py::TestHostedBannerR50::test_ac17_no_hosted_url_serves_the_localhost_sentence` | XPASS(strict): BUG-12 fixed | The `xfail` is removed; the body is unchanged. A plain test. |
+| 2 | `test_t14_docs.py::TestCaseStudyClaims::test_t14_the_zero_known_bugs_claim_holds` | Read BUG-12's marker | Unedited. Passes once (1) carries no marker. |
+| 3 | `…::TestHostedBannerR50::test_ac17_the_search_above_requests_real_files` | Asserted at least 7 files served; `index.html` is now refused, so 6 | The premise now derives the servable files from the directory with the test's own reading of R52 (a) (not `.html`/`.htm`, any case), requires the served list to **equal** that list, and requires `index.html` to be among the files walked — so an empty offender list in (1) means the page was asked for and refused, not that it was never asked for. A hard-coded "6" would have passed if a font went missing; this does not. |
+| 4 | `…::TestHostedHeaderMatrixR51::test_ac17_every_response_class_carries_exactly_its_headers[static-redirect]` | Expected hosted `/static` to be 307; R52 (b) makes it 404 | The class is renamed `static-no-slash` and expects 404; a new class `static-index-html` expects 404. Both differ in localhost mode, so the localhost run of the same table takes a per-mode expectation (`LOCALHOST_STATUS`: 307 and 200). `assert_hosted_headers` now also refuses a redirect status and any `Location`, on every matrix response; the localhost run shows that check fails on the localhost 307 (its control). The coverage test that required a 307 in the hosted table now requires that it has none. |
+| 5 | `test_r56_r60_dynamo_store.py::TestImpossibleIdsAC20::test_ac20_control_through_the_api_a_2048_byte_id_is_looked_up` | Sent a 2048-`k` id through the API expecting one `get_item`; R55 (f) refuses it first | Now `test_ac20_control_a_2048_byte_id_reaches_the_client_from_the_store_only`: the 2048-byte id reaches the client **from the store** (the key bound is a bound, not "refuse everything"); through the API the same id is refused with no call; the API control is a well-formed unknown id, which makes exactly one `get_item`. |
+| 6 | `…::TestImpossibleIdsAC20::test_r60_without_the_shortcut_such_an_id_would_have_been_an_outage` | Removed the store shortcut and expected a 503 through the API; R55 (f) answers first | The outage is now shown **on the store**: shortcut removed, `load` of a 2049-byte id makes one call, raises `StoreUnavailableError` and logs `STORE_FAILURE_LOG`. A new test, `test_r55f_the_api_refuses_such_an_id_before_the_store_whatever_the_store_does`, shows the API is 404 with no call and no log even with the shortcut removed — and the 503 again when `is_session_id` is removed too. Each barrier is shown to be sufficient on its own. Its docstring also stopped claiming the shared contract holds the key bound (S38 moved that out). |
+
+Two further edits in the same file followed from the same amendment: the
+matrix's coverage test (described in row 4), and three unpaired-surrogate ids
+added to `IMPOSSIBLE_IDS` (AC20 as amended), whose size check now treats "not
+encodable" as a case.
 
 ## The DynamoDB tree: what ran, what did not, and what the first CI run could show
 
@@ -147,16 +207,21 @@ environment, the test asserts that its endpoint is loopback.
 | AC16, syntax tree | `web/hosted.py` imports no adapter and references none of `build_llm_client`, `create_app_from_env`, `resolve_provider`; `DemoLLMClient()` is called once, with no argument, inside `create_hosted_app`; no `os`; the provider variable names appear in no string literal. **Control:** ten samples — an adapter imported at module scope, in a function, under an alias; provider selection reached three ways; a docstring that only mentions them — each classified correctly. | `TestHostedModuleOnTheSyntaxTreeR48` (16) | PASS |
 | **AC17** (R51) | One table of **44 response classes** — the page, 8 served static responses (200, HEAD, 304, 206), 7 static responses that served nothing (404, directory, 405, 416, 307), each API success, each download, 5 API errors, router 404/405, three over-size bodies (declared, chunked, on a route that reads none), four invalid bodies, a forced raise — each asserted to carry the four fixed headers and the one `Cache-Control`, **each exactly once**. Plus 409 `session_conflict` and 503 `store_unavailable`. `cache_control` as a pure function: 3 cacheable statuses, 16 others, 13 look-alike paths. Inner headers are replaced, not appended. No route added (route tables equal). **Control:** the same 44 requests to a localhost app carry none of the three hosted headers (this is also R68 d). | `test_r50_r52_hosted_http.py::TestHostedHeaderMatrixR51`, `TestLocalhostCarriesNoneOfThemR68`, `TestCacheControlRuleR51`, `TestHeadersReplaceNotAppendR51`, `TestNoRouteIsAddedR51` (158) | PASS |
 | AC17 (R50) | `GET /` carries the R50 element once, not `Do not expose this port`; putting the localhost element back reproduces `index.html` byte for byte; computed once at build (the file is rewritten afterwards, the page does not change); `web/static/` is untouched. `HostedPageError` (a `ValueError`, fixed text) for ten pages: element removed, duplicated, tripled, already hosted as well, already hosted instead, reworded, extra attribute, entity changed, empty, unrelated. Missing file → `OSError`. **Controls:** the localhost page is the file and says the other thing; a valid custom directory does build; the localhost factory accepts the same broken directory. | `TestHostedBannerR50` (22 of its 23) | PASS |
-| AC17, "the localhost sentence cannot be served by a hosted app" | Every file the static mount can reach is requested; none may carry the sentence. | `test_ac17_no_hosted_url_serves_the_localhost_sentence` | **XFAIL — BUG-12** |
+| AC17, "the localhost sentence cannot be served by a hosted app" | Every file the static mount can reach is requested; none may carry the sentence. Premise: the files served equal the directory's non-HTML files, and `index.html` was among those requested. | `test_ac17_no_hosted_url_serves_the_localhost_sentence`, `test_ac17_the_search_above_requests_real_files` | PASS (was XFAIL — BUG-12, fixed in `a766fd9`) |
+| AC17, R52 (a) (third amendment) | `/static/index.html` is 404 `not_found`, `no-store`, no page bytes, by nine raw spellings (`./`, `//`, `fonts/../`, `../static/`, `%69ndex`, `index%2Ehtml`, `%2e`, every letter encoded) as ASGI scopes and as Function URL events (path as sent and decoded), and with a query string, `HEAD`, `If-None-Match`, `If-Modified-Since`, `Range`. In a `static_dir` copy `extra.html`, `EXTRA.HTM`, `fonts/page.Html`, `mixed.hTm` and a symlink `alias.txt → index.html` are 404, while `styles.css`, `app.js`, `page.xhtml`, `notes.html.txt` and a file called `html` are 200 with their bytes. `GET /` still serves the page. Over both stores. **Controls:** in localhost mode each spelling is 200 with the file's bytes, the `If-None-Match` tag gives 304, and every file in the copy is served. | `test_r52_hosted_static_rules.py::TestNoHtmlUnderStaticR52a`, `TestAnyHtmlFileR52a` (34) | PASS |
+| AC17, R52 (b) (third amendment) | `GET`/`HEAD /static`, `POST /api/sessions/`, `GET /api/sessions/`, `/api/sessions/{id}/`, `…/messages/`, `…/select/`, `…/deliverables/`, `…/deliverables/architecture.md/`: 404 `not_found`, `no-store`, no `Location`, nothing written, over both stores and through the Lambda handler. A 304 is still answered. **Controls:** localhost still answers `/static` and `POST /api/sessions/` with 307 and a `Location`; without the slash every route answers. | `TestNoRedirectsR52b` (30) | PASS |
 | AC17 (R52) | 14 raw paths beginning `/static/` aimed at a live session — `..`, `%2e%2e`, `%2f`, both, double-encoded, doubled slashes, a backslash, through `fonts/` — delivered as raw ASGI scopes (hosted and localhost) and as Function URL events (path as sent, and as decoded): 404, no session id, no marker, `no-store`. 8 paths aimed at files outside the directory: 404. **Controls:** the unprefixed path returns the session through the same delivery; `TestClient` is shown to collapse the dot segments itself, which is why it is not used. | `TestStaticPathsNeverCarrySessionDataR52` (68) | PASS |
 | **AC18** (R55, R62) | A complete session with **each of its 11 requests on a newly built hosted app** over one double, both candidates: pinned stage progression, `deliverables_ready` false ×6 then true, three downloads byte-identical to localhost mode's. 50 sessions through one instance: no lock entry, no cached bundle, the session id nowhere in the context. **Controls:** the other candidate's downloads differ; over `InMemorySessionStore` the same walk *does* leave a lock and a bundle. | `test_r53_r55_versioned_api.py::TestAFreshAppPerRequestAC18`, `TestNoPerSessionStateR55` (9) | PASS |
 | AC18 (R54, R55 a–d) | Over a recording in-memory implementation of the R54 protocol, under the localhost factory with a scripted client: exactly one `load` per reading route and no `get`; commit at the version read, on a copy; a failed stage, a wrong stage and an unknown candidate write nothing; create is two `put`s (version 2); a failed opening turn or second `put` deletes the reservation; if the delete fails too the answer is the store's 503 and the reservation stays. | `TestVersionedStoreProtocolR54`, `TestTwoErrorCodesR53`, `TestOneLoadPerRequestR55`, `TestCommitDisciplineR55`, `TestStoreOutageDuringCreateR55` (31) | PASS |
 | AC18 (R62) | Generate requires COMPLETE, renders once, marks, stores no bytes (the item gains one BOOL); a bundle that fails to render is never marked; a session that vanishes before the marker is 404; download answers in v1's order; one render per download; over a non-versioned store the bundle is still cached. | `TestDeliverablesR62` (12) | PASS |
 | **AC19** (R54, R55, R58) | Two instances, one session; the second has read when the first commits. Second gets 409 `session_conflict`, `retryable: true`; the stored transcript holds the first answer once and the second not at all; sent again it succeeds. **Control (the one AC19 names):** the same race on a double that ignores conditions ends with both told 200 and the first answer missing, and the test's own detector reports it. Also a lost `select`, and a session deleted mid-request (conflict, not resurrection). | `TestLostUpdateAC19` (5) | PASS |
 | **AC20** (R56–R59) | Raw item attributes and DynamoDB types exactly R57's; version 1, +1 per `put`/`replace`, unchanged by the marker and by a lost conflict; `expires_at` = floored clock + TTL over 7 clocks including `.25` and `.999999`; pinned requests and the four expressions; every name and value through a placeholder; the store's calls equal the builders' output; only three client attributes ever looked up during a whole session. At `expires_at` the item is `None` to readers **and still in the table**; all five routes answer 404. 57 invalid items — every R59 way, 12 non-digit forms for each number — each `None`, one fixed log line, 404; unknown extra attributes served. Ids of 0 and 2049+ bytes (five forms): `None`, no-op, `False`, **no client call, no log**; through the API 404 on five routes. Worst case (3 × 4000 four-byte characters) under 64 KB; a further answer, an over-long answer and a hostile candidate id write nothing. **Controls:** one millisecond before expiry the item is served; the valid item the 57 were made from is served; 2048 bytes (three encodings) *does* reach the client; with the shortcut removed the same request is a 503 and a log line. | `test_r56_r60_dynamo_store.py::TestClientProtocolR56`, `TestPinnedRequestsR58`, `TestItemShapeAC20`, `TestExpiryAC20`, `TestInvalidItemsAC20`, `TestImpossibleIdsAC20`, `TestWorstCaseSessionAC20` (125) | PASS |
+| AC20, the R59 UTF-8 case (third amendment) | Three ids holding an unpaired surrogate — inside text, alone, at the end of a UUID — are `None`, a no-op and `False` from `load`, `get`, `delete` and `mark_deliverables_generated`, with no client call and no log record; `is_possible_key` is false. The rewritten tests 5 and 6 above carry the 2048-byte control and the outage demonstration on the store. | `TestImpossibleIdsAC20` (18) | PASS |
+| **AC38** (R55 (f), R59; third amendment) | `is_session_id` accepts 10,000 `new_session_id()` outputs and rejects 22 forms: upper case (whole and one letter), no hyphens, braces, `urn:uuid:`, trailing `\n`, `\r`, space, NUL, leading space, versions 1 and 5, variants `c` and `7`, a short and a long group, a full-width digit, empty, 2049 bytes, `..`, two surrogate ids. A full match, shown against `re.match` and a `$` anchor. Each rejected id on each of the five routes (raw ASGI, valid bodies): 404 `unknown_session`, `no-store`, **no client call, no record at INFO**, and on a recording versioned store **no `load`** (which the store's own shortcut cannot fake). The surrogate as Function URL events on all five routes. A bad id with an invalid body is still 422; before an unknown deliverable it is `unknown_session`. **Controls:** a well-formed unknown id is exactly one `get_item` (one `load`) and a 404 on each route; with both new barriers removed the surrogate is a 503 and a log line again; localhost answers each id 404 `unknown_session` as v1 and still serves a session stored under a non-canonical id. The empty id cannot be a path parameter and is answered `not_found` by the router (S42). | `test_r55f_session_ids.py` (362) | PASS |
 | **AC21** (R53, R60) | 14 failure shapes carrying a marker where AWS puts its text (three throttling and rate codes, access denied with an ARN, missing table, validation, internal, an unrecognized client, two timeouts with an endpoint URL, a connection reset, three bare exceptions). At the store: `StoreUnavailableError` with the module constant, `__cause__` and `__context__` both `None`, the marker absent from the formatted traceback, one fixed WARNING. Through the API: 9 route/operation pairs × 4 kinds — 503, the pinned body, the marker in neither body nor headers nor any record, the table name and session ids in no record, exactly one `STORE_FAILURE_LOG` per failed client call, nothing stored changed. Only the exact code in the exact shape is a condition failure (7 near-misses). **Controls:** the marker *is* in `str()` of the injected exception; the same nine requests through a wrapper that never fails answer 2xx and log nothing. | `TestStoreFailuresR60`, `TestStoreFailuresThroughTheApiAC21` (84) | PASS |
 | **AC22** (R61), the double | The contract (42 cases) over the double. The double refuses, **and records**, 19 requests real DynamoDB accepts and R58 does not contain (a third update expression, `REMOVE`, arithmetic instead of `ADD`, `if_not_exists`, other conditions, an unconditional marker, `ReturnValues`, `AttributeUpdates`, list/map/binary values, a null condition), 3 extended reads, 4 inconsistent reads, 2 conditional deletes; has no other operation (11 names). It refuses what DynamoDB refuses (undefined/unused placeholders, malformed values, bad keys, keys outside 1–2048 bytes) as a validation error. Its expressions are restated, not imported. **Controls:** R58's own three requests are accepted; a store sending an unmodelled expression gets a 503 *and* leaves a record — every fixture that hands the double out asserts that record is empty at teardown; the condition-ignoring variant fails four contract cases. | `test_r61_dynamo_double.py` (120) | PASS |
 | AC22, the tree and the job | Both trees collect the same 42 contract cases; the Local subclass is empty; the contract names no backend. The tree's refusals and its no-skips rule are **run** (table above). The `dynamodb` job runs `pytest tests_dynamodb` and nothing narrower, has no `continue-on-error` and no `if:`, pins its image to an `x.y.z` tag or a 64-hex digest, hands the tree a loopback endpoint on the published port, uses credentials shaped like no real key and no repository secret, installs `.[dev,hosted]`; the offline job names neither the tree nor the SDK. **Controls:** each reader is shown a narrowed line, a floating image (7 forms), a non-blocking job; the escape-hatch scan and the module-scope import scan each have samples. | `test_dynamodb_suite_wiring.py` (119) | PASS |
+| AC22, S40 as ratified (third amendment) | The tree refuses to start, in a subprocess, for `https://127.0.0.1`, `https://localhost`, the CI service name `dynamodb-local` and four other names; a run narrowed by `-m` or `--deselect` is refused; a run narrowed by `-k` alone starts and runs fewer tests than the floor. | `TestTheTreeRefusesToStart` (16) | PASS |
 | AC22, "the double and DynamoDB Local disagree on no contract case" | — | `tests_dynamodb/` (51) | **NOT RUN against DynamoDB Local.** 51 passed against a stand-in. |
 | **AC23** (R63, R64) | Each event R64 lists, through the handler and through `TestClient` on a copy of the same table (one fixed clock, one fixed next session id): equal status, **equal header dict**, equal decoded body, equal tables afterwards. Both fonts and the archive are base64-flagged and decode to the exact bytes (the archive unzips to three files); a message delivered plain and base64-encoded, ASCII, non-ASCII and with escapes; create with an empty and with a declared-empty body; unknown paths 404 in the R36 shape; 413 from a declared length on a route that reads no body, and from an undeclared body where the body is read, plain and base64. `create_handler`: frozen signature, returns `Mangum` with `lifespan="off"` over a hosted app, table from the mapping, default mapping is `os.environ`, a refused environment builds nothing, an injected client means the default is never built, log levels fixed. `handler` builds once and reuses; a failing build raises every time. **Controls:** the same base64 bytes with the flag off are a 422; a body just under the cap is accepted. | `test_r63_r64_lambda_entry.py::TestEventFidelityAC23`, `TestCreateHandlerR63`, `TestHandlerCachingR63` (47) | PASS |
 | AC23, "imported with no AWS SDK" | In a fresh interpreter whose import system refuses `boto3`, `botocore` and `anthropic`: the module imports, a handler over an injected double answers, no SDK and no `uvicorn` is ever loaded, and asking for the default client is what fails. On the syntax tree: the SDK is imported inside `build_dynamo_client` and nowhere else, `mangum` at module scope, no server. `hosting/` is not a package and nothing imports `hosting.…`. **Control:** the blocker is shown to block; five samples of an import guarded at module scope (`try`, `if`, class, `with`, `for`) are seen. | `TestEntryModuleImportsR63` (13) | PASS |
@@ -169,7 +234,13 @@ environment, the test asserts that its endpoint is loopback.
 
 ## Bugs found
 
-### BUG-12 — a hosted app serves the localhost page at `/static/index.html`
+### BUG-12 — a hosted app serves the localhost page at `/static/index.html` — FIXED
+
+**Status: fixed in `a766fd9`** (R52 (a), ruled in `637397c`: no file whose
+name ends `.html`/`.htm` is served under `/static/` in hosted mode, decided on
+the resolved file). The strict expected-failure became a plain test in
+`d69aff4`; the reproduction below now gives 404 `not_found`, `no-store`.
+The original finding:
 
 **Where:** `draftsmith/web/app.py::assemble_app` mounts the whole static
 directory, `index.html` included, for both factories; `web/hosted.py` replaces
@@ -215,6 +286,41 @@ shows the walk does fetch the seven files, so an empty result would mean
 something.
 
 ## Mutation check
+
+**Follow-up: the three new rules.** 18 mutants and 2 controls, same method
+(scratch copy, the relevant tests, then all of `tests/` if nothing failed).
+All 18 killed by the follow-up's tests; the controls survive.
+
+| # | Req | Mutant (one change) | File | Result | First test to fail |
+| --- | --- | --- | --- | --- | --- |
+| N01 | R52a | HTML check on the raw request string instead of the resolved file | `web/hosted.py` | killed | `test_ac17_every_spelling_of_index_html_is_a_404_in_hosted_mode[all-encoded]` |
+| N02 | R52a | HTML check on the decoded request path instead of the resolved file | `web/hosted.py` | killed | `test_ac17_the_rule_is_on_the_file_served_not_on_the_name_asked_for` |
+| N03 | R52a | `.htm` not covered | `web/hosted.py` | killed | `test_ac17_html_files_in_a_static_dir_copy_are_404_and_styles_css_is_200` |
+| N04 | R52a | suffix compared case-sensitively | `web/hosted.py` | killed | `test_ac17_html_files_in_a_static_dir_copy_are_404_and_styles_css_is_200` |
+| N05 | R52a | the no-HTML mount never installed | `web/hosted.py` | killed | `test_ac17_every_spelling_of_index_html_is_a_404_in_hosted_mode` |
+| N06 | R52a | only the name `index.html` refused | `web/hosted.py` | killed | `test_ac17_html_files_in_a_static_dir_copy_are_404_and_styles_css_is_200` |
+| N07 | R52b | `redirect_slashes` left on | `web/hosted.py` | killed | `test_ac17_a_trailing_slash_miss_is_a_404_with_no_location[create]` |
+| N08 | R52b, R68 | redirects switched off for localhost too (in `assemble_app`) | `web/app.py` | killed | `test_ac17_control_localhost_still_redirects` |
+| N09 | R55f | `match` instead of `fullmatch` | `web/store.py` | killed | `test_ac38_a_malformed_id_is_rejected[long-group]` |
+| N10 | R55f | `$` anchor (trailing newline accepted) | `web/store.py` | killed | `test_ac38_a_malformed_id_is_rejected[trailing-newline]` |
+| N11 | R55f | version nibble unchecked | `web/store.py` | killed | `test_ac38_a_malformed_id_is_rejected[version-1]` |
+| N12 | R55f | variant nibble unchecked | `web/store.py` | killed | `test_ac38_a_malformed_id_is_rejected[variant-7]` |
+| N13 | R55f | upper case accepted (`re.IGNORECASE`) | `web/store.py` | killed | `test_ac38_a_malformed_id_is_rejected[one-upper-letter]` |
+| N14 | R55f | id check placed after the store call | `web/api.py` | killed | `test_ac38_each_rejected_id_on_each_route_is_404_with_no_call_and_no_log` |
+| N15 | R55f | id check removed | `web/api.py` | killed | `test_ac38_each_rejected_id_on_each_route_is_404_with_no_call_and_no_log` |
+| N16 | R59 | `errors="replace"` restored in `is_possible_key` | `web/dynamo.py` | killed | `test_ac20_an_id_that_cannot_be_a_key_is_absent_with_no_call_and_no_log[lone-low-surrogate]` |
+| N17 | R59 | a non-UTF-8 id treated as possible | `web/dynamo.py` | killed | same |
+| N18 | R55f, R68 | the id check applied in localhost mode too | `web/api.py` | killed | `test_ac38_localhost_has_no_id_check` |
+| C04 | — | CONTROL: `is_html_file` computes the name in two steps | `web/hosted.py` | survived (as it must) | — |
+| C05 | — | CONTROL: `is_session_id` written as `bool(…)` | `web/store.py` | survived (as it must) | — |
+
+N14 is the one a client-side check alone would not have caught for every id:
+for an id over 2048 bytes or with a surrogate the store's own shortcut also
+makes no client call. It is killed by the ids the store would look up
+(upper case and the rest) and, independently, by the recording store's
+"no `load`" assertion.
+
+**First pass:**
 
 68 mutants, one change each, applied to a scratch copy of the tree (the
 working copy was never edited) and run against the tests for the module
@@ -324,7 +430,33 @@ application (`M`), 6 in the CI workflow and the DynamoDB tree's own guard
 
 ## Spec flags for the pm-planner (continuing S1–S34)
 
-**S35 — R50 and R52 meet at `/static/index.html` (BUG-12).** R50 says a hosted
+Rulings (third amendment, `637397c`), and what the follow-up did with each:
+
+| Flag | Ruling | Follow-up |
+| --- | --- | --- |
+| S35 / BUG-12 | R50 stands for every URL; new R52 (a): no HTML under `/static/` in hosted mode, decided on the resolved file | Fixed (`a766fd9`); tested (AC17 rows) |
+| S36 | New R55 (f): only `new_session_id()`-form ids reach a versioned store; R59 adds the UTF-8 case as a second barrier; AC38 | Fixed (`7f9bef5`); tested (AC20, AC38 rows) |
+| S37 | Process rule: intermediate commits may be red on the zero-known-bugs test only, because of such a marker; the merged head must pass in full | The head passes in full |
+| S38 | No change; A27 names the key bounds among DynamoDB Local behaviours nothing relies on | Nothing asserts them in `tests_dynamodb/` |
+| S39 | New R52 (b): no redirects in hosted mode; a trailing-slash miss is 404 | Fixed (`d5248b1`); tested (AC17 row) |
+| S40 | Ratified as written | Asserted explicitly (AC22 row) |
+| S41 | The ceiling table now says at most two failed store calls per request | Nothing to test |
+
+**S42 (new) — AC38 says every rejected id on every route is 404
+`unknown_session`; for the empty id that cannot hold, and the answer is
+`not_found`.** An empty string cannot be a `{session_id}` path parameter: the
+route pattern needs at least one character, so `/api/sessions/` and
+`/api/sessions//messages` match no route and the router answers 404
+`not_found` (in hosted mode now without a redirect, R52 (b)). The property that
+matters holds — 404, no client call, no `load`, no log record — and that is
+what the test asserts for it; only the error code differs. One word in AC38
+("404 `unknown_session`, or `not_found` for an id that cannot be a path
+parameter") would make the criterion true as written. No code change is
+suggested.
+
+The first pass's flags, as raised:
+
+**S35 — R50 and R52 meet at `/static/index.html` (BUG-12).** *Ruled: R52 (a); fixed.* R50 says a hosted
 page with the localhost banner must be impossible to serve; R52 says a static
 path serves the bytes of a file in the directory, or a 404; R66 says nothing
 is added to the directory and `index.html` is untouched. The code can satisfy
@@ -335,7 +467,7 @@ and I will turn the expected-failure into a test that pins the accepted
 behaviour, including that the copy stays inert.
 
 **S36 — R59's definition of "an id that cannot be a key" is a list of two, and
-there is a third.** A string containing an unpaired surrogate has no UTF-8
+there is a third.** *Ruled: R55 (f) and the R59 UTF-8 case; fixed.* A string containing an unpaired surrogate has no UTF-8
 encoding at all. `is_possible_key` counts its bytes with `errors="replace"`,
 calls it possible, and it reaches the client:
 
@@ -356,7 +488,7 @@ would close it either way. I wrote no test for it, since the spec does not
 say which answer is right.
 
 **S37 — an open bug turns an unrelated existing test red, and the tester can
-touch neither side.** The project's idiom for an open defect is a strict
+touch neither side.** *Ruled: a process rule under Dependencies → Ordering.* The project's idiom for an open defect is a strict
 expected-failure naming it; `test_t14_the_zero_known_bugs_claim_holds` reads
 those markers and compares them with `docs/CASE-STUDY.md`. So from the commit
 that marks BUG-12, `tests/` has one failure by construction, in all three
@@ -367,7 +499,7 @@ be met in an increment that finds a bug. Either the rule should say so, or
 the case study's claim should be scoped to a release.
 
 **S38 — the PM's "if DynamoDB Local enforces it, show it" could not be
-decided, so nothing asserts it.** The double refuses a key of 0 or more than
+decided, so nothing asserts it.** *Ruled: no change; recorded in A27.* The double refuses a key of 0 or more than
 2048 bytes (AWS documents the bound), and that is tested as the double's own
 behaviour. I first wrote it as a case of the shared contract; the stand-in
 server does not enforce it on reads, and I cannot know from here whether
@@ -381,13 +513,13 @@ run is green and the PM wants the bound shown, it is six lines in
 `tests_dynamodb/`.
 
 **S39 — `GET /static` (no trailing slash) redirects to an absolute URL built
-from the `Host` header.** Behind CloudFront with the managed
+from the `Host` header.** *Ruled: R52 (b); fixed.* Behind CloudFront with the managed
 `AllViewerExceptHostHeader` policy (R78) the host the function sees is the
 Function URL's, so the 307 would send a browser to the Function URL, which
 refuses unsigned requests. No requirement covers it, the response is
 `no-store`, and nothing links there. Noted for increment 7's smoke check.
 
-**S40 — two decisions of mine in the DynamoDB tree's guard, for ratification.**
+**S40 — two decisions of mine in the DynamoDB tree's guard, for ratification.** *Ratified.*
 R61 says "a loopback endpoint". I accept `http://` only (not `https://`), and
 decide "loopback" by spelling — an IP literal or the literal `localhost`, with
 no name resolved. Both are stricter than the sentence requires; both remove a
@@ -395,7 +527,7 @@ way for the tree to reach somewhere it should not. And the floor counts tests
 *selected*, so `-m` and `--deselect` are refused as well as a shrunken tree;
 `-k` alone is exempt, mirroring the browser tree.
 
-**S41 — R55 (d) names an outcome the spec's ceiling table words differently.**
+**S41 — R55 (d) names an outcome the spec's ceiling table words differently.** *Ruled: the table now says two.*
 The table says "one fixed line per failed store call (at most three in a
 request)". The most I could produce is two (create: the second `put` fails,
 then the cleanup `delete` fails). If "three" is a bound rather than a claim it
@@ -434,12 +566,18 @@ And three of my own:
 - `tests/test_r66_page_digest.py` checks three string constants in `app.js`
   and says so. That the page behaves is shown only in the browser tree.
 
+One observation from the follow-up, not a flag: a `HEAD` answered 404
+through the Lambda adapter carries the R36 body, because the app writes it and
+Mangum passes it on (an HTTP server would drop it; CloudFront drops it for
+`HEAD`). This is v1's behaviour and no requirement speaks to it; the R52 (b)
+tests accept either an empty body or the R36 body for `HEAD`.
+
 ## For the coder
 
 Nothing has to change for the two non-offline trees to run in CI.
 
-- BUG-12 is yours if the PM does not rule it accepted (S35).
-- S36 is one line if the PM wants it.
+- BUG-12 and S36 were done (`a766fd9`, `7f9bef5`, `d5248b1`). Nothing is
+  open.
 - `create_handler` offers no way to inject a clock, and two tests had to set
   the store's private `_clock` to compare two handlers deterministically
   (`on_one_clock` in `tests/test_r63_r64_lambda_entry.py`). The signature is
@@ -451,7 +589,7 @@ Nothing has to change for the two non-offline trees to run in CI.
 python3 -m pip install -e ".[dev]"
 python3 -m ruff check .                               # clean
 python3 -m mypy                                       # clean, 38 files
-python3 -m pytest -m "not live_eval"                  # 3640 passed, 1 failed (S37), 6 skipped, 1 xfailed
+python3 -m pytest -m "not live_eval"                  # 4078 passed, 6 skipped, 4 deselected
 ```
 
 The browser tree (needs Playwright and Chromium):
