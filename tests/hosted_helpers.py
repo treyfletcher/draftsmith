@@ -433,6 +433,22 @@ def recorded_logs(root_level: int = logging.INFO) -> Iterator[list[logging.LogRe
         root.setLevel(saved)
 
 
+#: Loggers that belong to the test's own HTTP client, not to the application:
+#: httpx logs every request URL it sends at INFO, and asyncio its selector.
+TEST_TRANSPORT_LOGGERS = ("httpx", "httpcore", "asyncio")
+
+
+def from_the_app(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
+    """The records that did not come from the test client itself.
+
+    Only for tests that send requests with ``TestClient``. The Lambda-handler
+    tests send events, involve no HTTP client, and filter nothing.
+    """
+    return [
+        record for record in records if not record.name.startswith(TEST_TRANSPORT_LOGGERS)
+    ]
+
+
 def everything_in(record: logging.LogRecord) -> str:
     """All the text a handler could print from a record: the formatted line
     with traceback and stack, plus the raw template, arguments and extras."""
