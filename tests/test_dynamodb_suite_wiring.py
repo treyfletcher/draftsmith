@@ -502,6 +502,12 @@ class TestTheTreeRefusesToStart:
             "http://10.0.0.5:8000",
             "http://127.0.0.1@example.com:8000",
             "http://localhost.example.com:8000",
+            # S40, ratified: a name other than `localhost` is refused by its
+            # spelling — including the CI service's own name, which would
+            # resolve to a container on the job's network.
+            "http://dynamodb-local:8000",
+            "https://127.0.0.1:8000",
+            "https://localhost:8000",
         ],
     )
     def test_ac22_with_an_endpoint_that_is_not_loopback_it_errors(self, url: str) -> None:
@@ -554,6 +560,24 @@ class TestTheTreeRefusesToStart:
             run_pytest(narrowing, environ={ENDPOINT_ENV: answering_endpoint, WAIT_ENV: "5"})
         )
         assert f"the floor is {declared_floor()}" in output
+
+    def test_ac22_a_run_narrowed_by_k_alone_is_accepted(self, answering_endpoint: str) -> None:
+        """S40, ratified: ``-k`` is exempt, so one case can be run by hand.
+        The same narrowing done with ``--deselect`` is refused (above); with
+        ``-k`` the run starts and its tests run — here against a stand-in
+        that is not DynamoDB, so they fail or error. Neither is a refusal and
+        neither is a skip."""
+        completed = run_pytest(
+            ["tests_dynamodb", "-k", "test_contract_delete"],
+            environ={ENDPOINT_ENV: answering_endpoint, WAIT_ENV: "5"},
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode in (0, 1), output[-1500:]
+        assert "refuses to start" not in output and "the floor is" not in output
+        assert " skipped" not in output
+        assert re.search(r"\b\d+ deselected", output), output[-1500:]
+        ran = re.findall(r"\b(\d+) (?:passed|failed|errors?)\b", output)
+        assert ran and 0 < sum(int(n) for n in ran) < declared_floor(), output[-1500:]
 
 
 SAMPLE_TESTS = '''
