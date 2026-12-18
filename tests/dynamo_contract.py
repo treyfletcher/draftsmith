@@ -488,26 +488,6 @@ class DynamoStoreContract:
         store.delete(session_id)
         assert store.load(session_id) is None
 
-    @pytest.mark.parametrize(
-        "session_id",
-        ["", "k" * 2049, "\U0001f600" * 512 + "a"],
-        ids=["empty", "2049", "2049-mixed"],
-    )
-    def test_contract_the_backend_refuses_a_key_outside_the_bounds(
-        self, table: Table, session_id: str
-    ) -> None:
-        """Why the shortcut exists: asked directly, the backend rejects such a
-        key — and not as a failed condition, so through R60 it would have been
-        a retryable 503 that any visitor could provoke."""
-        for call, arguments in (
-            (table.client.get_item, {"ConsistentRead": True}),
-            (table.client.delete_item, {}),
-        ):
-            with pytest.raises(Exception) as caught:
-                call(TableName=table.name, Key={"session_id": {"S": session_id}}, **arguments)
-            assert error_code(caught.value) == "ValidationException", caught.value
-        assert table.count() == 0
-
     # -- expression hygiene ----------------------------------------------------------------
 
     def test_contract_an_unused_placeholder_is_refused(self, table: Table) -> None:

@@ -411,6 +411,37 @@ class TestTheDoubleRefusesWhatDynamoDBRefuses:
                 call(TableName=TABLE_NAME, Key=key, **extra)
             assert caught.value.response["Error"]["Code"] == "ValidationException"
 
+    @pytest.mark.parametrize(
+        "session_id",
+        ["", "k" * 2049, "\U0001f600" * 512 + "a", "\u00e9" * 1025],
+        ids=["empty", "2049-ascii", "2049-mixed", "2050-two-byte"],
+    )
+    def test_r61_a_key_outside_dynamodbs_bounds(self, session_id: str) -> None:
+        """AWS documents a partition-key string as 1 to 2048 bytes. The double
+        refuses anything else, on every operation, with a validation error and
+        never as a failed condition — which is what makes the store's "no call
+        for an impossible id" shortcut observable from the outside: without
+        it, R60 turns this refusal into a 503 (see
+        ``test_r60_without_the_shortcut_such_an_id_would_have_been_an_outage``).
+
+        This is deliberately not a case of the shared contract. Whether
+        DynamoDB Local enforces the same bounds could not be run where this
+        was written, and the store never sends such a key to find out.
+        """
+        client = InMemoryDynamoClient()
+        key = {"session_id": {"S": session_id}}
+        calls = (
+            lambda: client.get_item(TableName=TABLE_NAME, Key=key, ConsistentRead=True),
+            lambda: client.delete_item(TableName=TABLE_NAME, Key=key),
+            lambda: client.update_item(**put_request(Key=key)),
+            lambda: client.update_item(**mark_request(Key=key)),
+        )
+        for call in calls:
+            with pytest.raises(DoubleClientError) as caught:
+                call()
+            assert caught.value.response["Error"]["Code"] == "ValidationException"
+        assert client.items == {} and client.unmodelled == []
+
     def test_r61_add_onto_an_attribute_that_is_not_a_number(self) -> None:
         client = InMemoryDynamoClient()
         client.items[SESSION_ID] = {"session_id": {"S": SESSION_ID}, "version": {"S": "1"}}
