@@ -22,7 +22,13 @@ the same routes, engine, deliverables and page, with four differences.
    name ends in ``.html`` or ``.htm``, decided on the file it resolved rather
    than on the request string, so ``/static/index.html`` — which would be the
    unmodified page, localhost banner and all — is a 404 however it is spelled.
-5. **Nothing a visitor typed reaches a log (R65).** An exception that escapes
+5. **No redirects (R52 (b)).** The framework answers a path that differs from
+   a route only by a trailing slash — ``/static`` included — with a 307 to the
+   other spelling, as an absolute URL built from the request's ``Host``.
+   Behind the edge that host is the function's own, which refuses browsers,
+   so hosted mode answers such a path 404 in the R36 shape instead. 304 Not
+   Modified is not a redirect and is unaffected.
+6. **Nothing a visitor typed reaches a log (R65).** An exception that escapes
    the app is answered with the bare 500 and logged as one line of fixed text,
    a guarded class name and code locations. It is not re-raised to whatever
    runs the app, whose logger would print its message.
@@ -399,7 +405,21 @@ def create_hosted_app(
         description=HOSTED_DESCRIPTION,
     )
     _refuse_static_html(app, assets)
+    _refuse_redirects(app)
     return app
+
+
+def _refuse_redirects(app: FastAPI) -> None:
+    """Answer every trailing-slash miss 404 instead of redirecting (R52 (b)).
+
+    The router's slash redirect is the only redirect the app can produce: no
+    route returns one, and the static mount (not in HTML mode) never does. It
+    is also what answers ``/static``: the mount matches only ``/static/…``, so
+    the bare path is a router miss whose slash-added spelling would match.
+    With the redirect off, every such miss falls through to the router's
+    ordinary 404, raised as ``HTTPException`` and answered ``not_found``.
+    """
+    app.router.redirect_slashes = False
 
 
 def _refuse_static_html(app: FastAPI, assets: Path) -> None:
