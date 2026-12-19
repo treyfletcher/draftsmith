@@ -133,8 +133,10 @@ jobs:
   # archive's handler here before anything is deployed. Third-party code comes
   # only from hosting/requirements.lock, hash-checked, wheels only. The
   # verifier exits non-zero naming each rule that fails, and that fails this
-  # job. A guard in tests/ fails if this job is removed, made non-blocking or
-  # stops verifying. BLOCKING — no continue-on-error.
+  # job. Before building, both scripts are type-checked with strict mypy: the
+  # verifier is a security control, held to the standard of the code it
+  # checks. A guard in tests/ fails if this job is removed, made non-blocking,
+  # stops verifying or stops type-checking. BLOCKING — no continue-on-error.
   package:
     runs-on: ubuntu-latest
     steps:
@@ -142,6 +144,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Type-check the build and verify scripts (strict)
+        run: |
+          python -m pip install "mypy >= 1.10"
+          python -m mypy --strict hosting/build_package.py hosting/verify_package.py
       - name: Build the archive from the lock (R71)
         run: python hosting/build_package.py
       - name: Verify the archive the build wrote, V1-V7 (R72)

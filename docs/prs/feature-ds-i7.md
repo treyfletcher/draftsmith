@@ -16,8 +16,8 @@ New: `hosting/requirements.lock`, `hosting/build_package.py`,
 `policies/*.json.tftpl`), the CI jobs `package` and `infra`. Changed:
 `.github/workflows/ci.yml` (two jobs added, nothing else touched), `.gitignore`.
 
-**Two things are missing and three are unverified, so read this before the
-coverage table:**
+**Read this before the coverage table: what is missing, what is unverified, and
+what was ruled on since this PR was first written.**
 
 - **Terraform never ran.** The HashiCorp release host and the provider
   registry are blocked from the build sandbox. Nothing in either root has been
@@ -33,12 +33,13 @@ coverage table:**
   the `infra` job fails at `init -lockfile=readonly`, as intended.
 - **The `infra` job also fails until the tester's `infra/demo/tests/*.tftest.hcl`
   exist.** It refuses to pass with no test file or no `run` block.
-- **The `package` job fails on V4 today**, because the archive R71 builds
-  contains `botocore/cacert.pem` and V4 forbids `*.pem` (A-n1). This needs a
-  ruling. The verifier was not weakened to get past it.
-- The archive itself was built and verified here end to end. That includes
-  V7, which ran the archive's handler on CPython 3.12 x86_64. Every rule was
-  also shown failing on a deliberately broken archive.
+- The `package` job's V4 conflict over `botocore/cacert.pem` was ruled on
+  (A-n1, the PM's fifth set). V4 now exempts that one path, and only while
+  its content is a certificate bundle with nothing else in it.
+- The archive itself was built and verified here end to end, and passes all
+  seven rules (exit 0). That includes V7, which ran the archive's handler on
+  CPython 3.12 x86_64. Every rule was also shown failing on a deliberately
+  broken archive.
 
 ## Requirements coverage
 
@@ -46,8 +47,8 @@ coverage table:**
 | --- | --- | --- |
 | R70 | `hosting/requirements.lock` | 22 distributions, the closure of `draftsmith[hosted]` resolved by `uv pip compile` (uv 0.11.32) **for** CPython 3.12 / `x86_64-manylinux_2_17`, whatever machine runs it, with `--only-binary :all:` and `--generate-hashes` (182 hashes). It has no VCS, URL or path entry and no `anthropic`. The header comment is uv's own and records the exact command, including an `--exclude-newer 2026-12-19T00:00:00Z` cut-off so that the command regenerates this file exactly (A-n3). |
 | R71 | `hosting/build_package.py::build`, `pip_install_command`, `package_entries`, `third_party_entries`, `write_archive` | pip runs `--require-hashes --no-deps --only-binary=:all: --platform manylinux2014_x86_64 --implementation cp --python-version 3.12 --no-compile --target …`. The working tree supplies `draftsmith/` (minus the two adapters and bytecode) and `lambda_handler.py` at the root. Deterministic: the second build was byte-identical. It writes `dist/draftsmith-lambda.zip` (3,496 files, 22.3 MB zipped, 36.5 MB unzipped). It omits pip's `bin/` launchers (A-n2), and refuses a dependency that would shadow `draftsmith/` or `lambda_handler.py`. |
-| R72 | `hosting/verify_package.py` — `check_v1` … `check_v6`, `static_violations`, `check_v7`, `judge_v7`, `verify`, `main` | It shares no code with the builder. V1–V6 are pure functions over member names and bytes. V7 extracts the archive and runs `python -I -S -c V7_PROGRAM`, so the import path is the archive plus the standard library. It checks that `lambda_handler`, `draftsmith`, `pydantic_core` and `mangum` were all loaded from the archive, then judges the JSON report with the pure `judge_v7`. On any interpreter other than CPython 3.12 on x86_64 Linux, V7 **fails** and says why; it never skips. Exit status: 1 with one `Vn:` line per violation, 2 on a usage error. |
-| R73 | `.github/workflows/ci.yml` job `package` | Blocking, Python 3.12 on `ubuntu-latest`: build, then verify the file the build wrote. Red until A-n1 is ruled on. The guard is the tester's. |
+| R72 | `hosting/verify_package.py` — `check_v1` … `check_v6`, `ca_bundle_problem`, `static_violations`, `check_v7`, `judge_v7`, `verify`, `main` | It shares no code with the builder. V1–V6 are pure functions over member names and bytes. V4 exempts exactly `botocore/cacert.pem`, judged on its content by `ca_bundle_problem`: ASCII; at least one `CERTIFICATE` block; every `-----BEGIN `/`-----END ` line a matching `CERTIFICATE` marker; no `PRIVATE KEY`; every block closed; nothing outside blocks but empty lines and `#` comments. V7 extracts the archive and runs `python -I -S -c V7_PROGRAM`, so the import path is the archive plus the standard library. It checks that `lambda_handler`, `draftsmith`, `pydantic_core` and `mangum` were all loaded from the archive, then judges the JSON report with the pure `judge_v7`. On any interpreter other than CPython 3.12 on x86_64 Linux, V7 **fails** and says why; it never skips. Exit status: 1 with one `Vn:` line per violation, 2 on a usage error. |
+| R73 | `.github/workflows/ci.yml` job `package` | Blocking, Python 3.12 on `ubuntu-latest`. First `python -m mypy --strict hosting/build_package.py hosting/verify_package.py`, then the build, then the verifier on the file the build wrote. The job installs `mypy >= 1.10` (the `dev` extra's bound) for that step, because it installs nothing else. The guard is the tester's. |
 | R74 | `infra/demo/versions.tf`, `variables.tf`, `main.tf`, `outputs.tf` | `required_version >= 1.11, < 2.0.0`, `hashicorp/aws ~> 6.0`, an empty `backend "s3" {}` (the init-time values are in a comment), and `default_tags` with `project = var.name_prefix`. Exactly the seven resources plus four managed-policy data sources. All twelve variables with R74's defaults and validations; the eight outputs. **Lock file not done** (see above). |
 | R75 | `infra/demo/main.tf::aws_dynamodb_table.sessions` | `<prefix>-sessions`, hash key `session_id` (S) only, `PAY_PER_REQUEST`, `on_demand_throughput` from the two variables, TTL on `expires_at`, PITR off, deletion protection off. |
 | R76 | `aws_lambda_function.demo`, `aws_cloudwatch_log_group.function` | `python3.12`, `x86_64`, `lambda_handler.handler`, `filename` and `source_code_hash` from `package_path`. `memory_size = 512` and `timeout = 10` are literals. Concurrency is `var.demo_enabled ? var.reserved_concurrency : 0`. The environment has one key. Logging is JSON at WARN/WARN into the log group, which the function references, so the group is created first. No layer, VPC, tracing or DLQ. |
@@ -66,8 +67,9 @@ coverage table:**
 
 ## Assumptions (flagged)
 
-- **A-n1 (V4 against the archive R71 builds)** — *for the PM; security-relevant,
-  so implemented strictly and not guessed*. V4 forbids `*.pem`, and
+- **A-n1 (V4 against the archive R71 builds)** — *ruled 2026-12-19 (fifth
+  set): exempt exactly `botocore/cacert.pem`, checked on its content; see the
+  R72 row. The original flag follows.* V4 forbids `*.pem`, and
   `botocore/cacert.pem` (126 CA certificates, no private key) is in every
   archive the lock produces. botocore uses that file for TLS whenever
   `certifi` is absent (`botocore/httpsession.py`, `DEFAULT_CA_BUNDLE`), and
@@ -80,7 +82,8 @@ coverage table:**
 
   I recommend option 1: it stays pinned to one dependency's known file, and a
   key anywhere else still fails.
-- **A-n2 (which V4 patterns apply where)**: the tree names (`tests/`,
+- **A-n2 (which V4 patterns apply where)** — *ruled 2026-12-19: now the
+  requirement*: the tree names (`tests/`,
   `tests_browser/`, `tests_dynamodb/`, `docs/`, `infra/`) are matched at the
   archive root, where the repository's own trees would land. Read literally
   as "anywhere", they reject `boto3/docs/` and `botocore/docs/`, which are code
@@ -133,11 +136,10 @@ coverage table:**
   SHA pins apply to `deploy.yml`), and the provider 6.x argument names. All
   are from memory, and any one of them that is wrong fails the job rather than
   passing it.
-- **A-n11 (no new mypy scope)**: `build_package.py` and `verify_package.py`
-  pass `mypy --strict` under 3.11 and 3.13. They are not added to
-  `[tool.mypy] files`, because an existing test pins that list to
-  `["draftsmith", "hosting/lambda_handler.py"]` and the spec does not ask for
-  the scripts to be added.
+- **A-n11 (mypy scope)** — *ruled 2026-12-19*: `pyproject.toml` is
+  unchanged, because an increment-6 test pins `[tool.mypy] files`. The
+  `package` job type-checks the two scripts strictly in its own step before
+  building (R73).
 - **A-n12 (V7 platform)**: run on any interpreter but CPython 3.12 on x86_64
   Linux, V7 reports `V7: needs CPython 3.12 on x86_64 Linux …` and the
   verifier exits 1. There is no option to skip it.
@@ -151,7 +153,8 @@ import it the way `lambda_handler` is imported (`syspath_prepend`).
 check_v1(names) -> list[str]
 check_v2(read: Callable[[str], bytes], names, source_root: Path) -> list[str]
 check_v3(names) -> list[str]
-check_v4(names) -> list[str]                    v4_reason(name) -> str | None
+check_v4(read: Callable[[str], bytes], names) -> list[str]
+v4_reason(name) -> str | None                   ca_bundle_problem(data: bytes) -> str | None  # pure
 check_v5(zip_bytes, members, *, max_zip_bytes=…, max_unzipped_bytes=…) -> list[str]
 check_v6(read_header: Callable[[str], bytes], names) -> list[str]
 v6_reason(name, header: bytes) -> str | None    elf_is_x86_64_linux(header) -> bool
@@ -163,7 +166,7 @@ verify(zip_path, source_root=REPO_ROOT)         main(argv) -> 0 | 1 | 2
 Every message begins with its rule (`"V4: …"`). `Member(name, size)`,
 `expected_package_files(source_root)`, `font_digests(source_root)`,
 `V7_PROGRAM`, `HOSTED_POSTURE_ELEMENT`, `OMITTED_MODULES`,
-`FORBIDDEN_ROOT_DIRS`, `MAX_ZIP_BYTES` / `MAX_UNZIPPED_BYTES` (50 and 250 MiB)
+`FORBIDDEN_ROOT_DIRS`, `EXEMPT_CA_BUNDLE`, `CERTIFICATE_BEGIN` / `CERTIFICATE_END`, `MAX_ZIP_BYTES` / `MAX_UNZIPPED_BYTES` (50 and 250 MiB)
 and `ALLOWED_EXTENSION_TAGS` are public. The size limits are parameters, so an
 "oversize" case needs no 250 MB file. `judge_v7` takes the subprocess's JSON
 report, so every V7 judgement can be tested without an archive.
@@ -248,7 +251,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 # The archive (needs PyPI; V7 needs CPython 3.12 on x86_64 Linux)
 python3.12 hosting/build_package.py
 python3.12 hosting/verify_package.py dist/draftsmith-lambda.zip
-# today: "V4: PEM file: botocore/cacert.pem" and exit 1 (A-n1)
+# verify_package: V1-V7 hold   (exit 0)
+python3 -m mypy --strict hosting/build_package.py hosting/verify_package.py
 
 # Provider locks (registry access needed; not yet done)
 (cd infra/demo && terraform providers lock -platform=linux_amd64 -platform=darwin_arm64)
@@ -260,9 +264,30 @@ python3.12 hosting/verify_package.py dist/draftsmith-lambda.zip
 - **Build.** `python3.12 hosting/build_package.py` installed the 22 locked
   wheels and wrote 3,496 files (22,278,617 bytes). A second build was
   byte-identical (`sha256 9475db0e…`).
-- **Verifier on the real archive, under 3.12.** The only line is
-  `V4: PEM file: botocore/cacert.pem`, exit 1. Under 3.11 and 3.13 the same
-  V4 line appears, plus V7 refusing the interpreter.
+- **Verifier on the real archive, under 3.12.** `verify_package: V1-V7 hold`,
+  exit 0. Under 3.11 and 3.13 the only line is V7 refusing the interpreter.
+- **The V4 exemption** (scratch copies of the real archive):
+
+  | Case | Result |
+  | --- | --- |
+  | `cacert.pem` with a `PRIVATE KEY` block appended | V4 (contains PRIVATE KEY) |
+  | `cacert.pem` with a `BEGIN RSA PUBLIC KEY` block | V4 (not a CERTIFICATE marker) |
+  | `cacert.pem` with stray text outside a block | V4 (text outside a block) |
+  | `cacert.pem` with a non-ASCII comment | V4 (not ASCII) |
+  | `cacert.pem` with no certificate block | V4 (no certificate block) |
+  | `cacert.pem` with an unclosed block | V4 (block not closed) |
+  | the valid bundle at `other/cacert.pem` | V4 (PEM file) |
+  | the valid bundle at `botocore/data/cacert.pem` | V4 (PEM file) |
+  | a certificates-only `botocore/extra.pem` | V4 (PEM file) |
+  | control: `boto3/docs/x.py` added | passes, exit 0 |
+  | control: root-level `docs/x.md` | V4 |
+  | control: `pkg/.env` | V4 |
+  | control: `pkg/.git/config` | V4 |
+
+  Every failing case reports V4 and nothing else.
+- **The mypy step.** The step's exact command passes on the scripts as
+  committed. On a scratch copy with one function returning `int` where `str`
+  is declared, and another left unannotated, it reports 5 errors and exits 1.
 - **V7, run here on CPython 3.12.3 x86_64.**
   - The import path was the archive and the standard library only.
     `lambda_handler`, `draftsmith`, `pydantic_core` and `mangum` were all
