@@ -11,6 +11,22 @@ the stored session byte-for-byte what it was — including a mid-chain failure,
 where an already-succeeded interview turn is rolled back with everything else —
 and the identical request can simply be re-sent (R16, R37, A2).
 
+**The store decides how step 3 is made safe (R55).** Two requests for one
+session must not both commit against the state they read. With an in-process
+store the routes hold a per-session lock across the whole cycle and commit with
+``put`` — v1's path, unchanged. With a
+:class:`~draftsmith.web.store.VersionedSessionStore`, which other processes
+write to as well, a lock in this process means nothing: the routes ``load`` the
+session with its version, and commit with ``replace(expected_version=…)``; the
+loser of a race gets 409 ``session_conflict`` and repeats the request. A path
+id not in the form :func:`~draftsmith.web.store.new_session_id` produces is
+404 before the store is asked anything (R55 (f)). On that
+path nothing about a session is kept in this process between requests — no
+lock, no cached bundle — and "were the deliverables generated" is a marker in
+the store, with the bundle re-rendered on every download (R62; rendering is
+deterministic, R46). The routes never ask which *mode* they run in; they ask
+the store what it can do.
+
 Errors never leak internals: the body is always
 ``{"error": {"code", "message", "retryable"}}`` with a sanitized single-line
 message, and the session view carries transcript and model data only, never a
@@ -20,7 +36,7 @@ prompt template, a raw LLM payload or a traceback (R35, R36).
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Literal
 
@@ -46,7 +62,16 @@ from draftsmith.deliverables.bundle import (
 )
 from draftsmith.deliverables.cost import SnapshotSource
 from draftsmith.llm.client import single_line
-from draftsmith.web.store import SessionLimitError, SessionStore, new_session_id
+from draftsmith.web.store import (
+    SessionConflictError,
+    SessionLimitError,
+    SessionRecord,
+    SessionStore,
+    StoreUnavailableError,
+    VersionedSessionStore,
+    is_session_id,
+    new_session_id,
+)
 
 #: Largest request body accepted, in bytes; over it the API answers 413 (R36).
 MAX_BODY_BYTES = 32 * 1024
@@ -56,6 +81,15 @@ MAX_MESSAGE_CHARS = 4000
 
 #: Longest error message the API will emit — one sanitized, capped line (R36).
 MAX_ERROR_MESSAGE_CHARS = 400
+
+#: The 409 a lost conditional write is answered with (R53). Fixed text.
+SESSION_CONFLICT_MESSAGE = (
+    "this session changed while the request was being processed; send it again"
+)
+
+#: The 503 an unreachable store is answered with (R53). Fixed text: nothing the
+#: store or its backend said is ever part of it (R60).
+STORE_UNAVAILABLE_MESSAGE = "the session store is unavailable; try again shortly"
 
 #: Content types for the three downloads, keyed by their fixed names (R34).
 DELIVERABLE_MEDIA_TYPES: dict[str, str] = {
@@ -348,8 +382,18 @@ class DeliverableCache:
 # --- Routes (R34) ------------------------------------------------------------
 
 
+#: One engine step applied to a private copy of the session (R37).
+EngineStep = Callable[[Session], Session]
+
+
 class ApiContext:
-    """Everything the routes need, wired once by ``create_app`` (R32)."""
+    """Everything the routes need, wired once by ``create_app`` (R32).
+
+    The lock registry and the bundle cache below belong to the non-versioned
+    path only. Over a :class:`~draftsmith.web.store.VersionedSessionStore` they
+    are never touched, so the context holds nothing keyed by a session once a
+    request has completed (R55).
+    """
 
     def __init__(
         self,
@@ -398,14 +442,53 @@ class ApiContext:
         """
         session = self.store.get(session_id)
         if session is None:
-            raise ApiError(404, "unknown_session", "no such session", retryable=False)
+            raise _unknown_session()
         return session
 
     def view(self, session: Session) -> SessionView:
-        """The R35 view of ``session``, including whether deliverables exist."""
+        """The R35 view of ``session``, including whether deliverables exist.
+
+        The non-versioned path's view: readiness is "a bundle is cached here".
+        """
         return build_session_view(
             session, deliverables_ready=self.deliverables.get(session.session_id) is not None
         )
+
+    # -- the store decides the commit strategy (R55) --------------------------
+
+    @property
+    def versioned(self) -> VersionedSessionStore | None:
+        """The store, if it can be shared between processes; else ``None``.
+
+        Asked on every request rather than remembered, so the answer is always
+        about the store the context holds now.
+        """
+        store = self.store
+        return store if isinstance(store, VersionedSessionStore) else None
+
+    def commit(self, session_id: str, step: EngineStep) -> SessionView:
+        """Run one engine step on a copy and store it only if it succeeded (R37).
+
+        ``step`` receives a deep copy of the stored session. If it raises —
+        ``StageError``, ``WrongStageError``, anything — nothing is written.
+
+        Non-versioned store: v1's cycle, serialized by the per-session lock.
+        Versioned store: one ``load``, then ``replace`` conditional on the
+        version that was read; a request that lost a race raises
+        :class:`~draftsmith.web.store.SessionConflictError` (409), and what is
+        stored is exactly what the winner wrote (R55).
+        """
+        versioned = self.versioned
+        if versioned is None:
+            with self.session_lock(session_id):
+                stored = self.require_session(session_id)
+                updated = step(stored.model_copy(deep=True))
+                self.store.put(updated)
+                return self.view(updated)
+        record = _require_record(versioned, session_id)
+        updated = step(record.session.model_copy(deep=True))
+        versioned.replace(updated, expected_version=record.version)
+        return build_session_view(updated, deliverables_ready=record.deliverables_generated)
 
 
 def create_router(context: ApiContext) -> APIRouter:
@@ -430,12 +513,22 @@ def create_router(context: ApiContext) -> APIRouter:
             context.store.delete(session_id)
             context.forget_session(session_id)
             raise
+        if context.versioned is not None:
+            # A session that has just been created cannot have deliverables,
+            # and over a versioned store nothing in this process may say so.
+            return build_session_view(session, deliverables_ready=False)
         return context.view(session)
 
     @router.get("/api/sessions/{session_id}", response_model=SessionView)
     def get_session(session_id: str) -> SessionView:
         """The current session view, or 404 ``unknown_session`` (R34)."""
-        return context.view(context.require_session(session_id))
+        versioned = context.versioned
+        if versioned is None:
+            return context.view(context.require_session(session_id))
+        record = _require_record(versioned, session_id)
+        return build_session_view(
+            record.session, deliverables_ready=record.deliverables_generated
+        )
 
     @router.post("/api/sessions/{session_id}/messages", response_model=SessionView)
     def post_message(session_id: str, body: MessageRequest) -> SessionView:
@@ -444,11 +537,10 @@ def create_router(context: ApiContext) -> APIRouter:
         Valid only in INTERVIEW; the engine raises ``WrongStageError``
         otherwise, which becomes 409 ``wrong_stage``.
         """
-        with context.session_lock(session_id):
-            stored = context.require_session(session_id)
-            updated = context.engine.submit_message(stored.model_copy(deep=True), body.message)
-            context.store.put(updated)
-            return context.view(updated)
+        return context.commit(
+            session_id,
+            lambda session: context.engine.submit_message(session, body.message),
+        )
 
     @router.post("/api/sessions/{session_id}/select", response_model=SessionView)
     def post_select(session_id: str, body: SelectRequest) -> SessionView:
@@ -457,13 +549,10 @@ def create_router(context: ApiContext) -> APIRouter:
         An id outside the stored candidate set is rejected before any LLM call
         (409 ``unknown_candidate``).
         """
-        with context.session_lock(session_id):
-            stored = context.require_session(session_id)
-            updated = context.engine.select_candidate(
-                stored.model_copy(deep=True), body.candidate_id
-            )
-            context.store.put(updated)
-            return context.view(updated)
+        return context.commit(
+            session_id,
+            lambda session: context.engine.select_candidate(session, body.candidate_id),
+        )
 
     @router.post("/api/sessions/{session_id}/deliverables", response_model=SessionView)
     def post_deliverables(session_id: str) -> SessionView:
@@ -471,16 +560,30 @@ def create_router(context: ApiContext) -> APIRouter:
 
         Idempotent: a repeat call returns the cached bytes, which determinism
         (R31, R46) makes indistinguishable from re-rendering.
+
+        Over a versioned store nothing is cached (R62): the bundle is rendered
+        once to prove that it renders, the store records that generation
+        happened, and every download re-renders from the stored session.
         """
-        with context.session_lock(session_id):
-            session = context.require_session(session_id)
-            if session.stage is not StageId.COMPLETE:
-                raise _wrong_stage(StageId.COMPLETE, session.stage)
-            if context.deliverables.get(session_id) is None:
-                bundle = build_bundle(session, context.pricing_source)
-                context.deliverables.prune(context.store)
-                context.deliverables.put(session_id, bundle)
-            return context.view(session)
+        versioned = context.versioned
+        if versioned is None:
+            with context.session_lock(session_id):
+                session = context.require_session(session_id)
+                if session.stage is not StageId.COMPLETE:
+                    raise _wrong_stage(StageId.COMPLETE, session.stage)
+                if context.deliverables.get(session_id) is None:
+                    bundle = build_bundle(session, context.pricing_source)
+                    context.deliverables.prune(context.store)
+                    context.deliverables.put(session_id, bundle)
+                return context.view(session)
+        record = _require_record(versioned, session_id)
+        if record.session.stage is not StageId.COMPLETE:
+            raise _wrong_stage(StageId.COMPLETE, record.session.stage)
+        build_bundle(record.session, context.pricing_source)
+        if not versioned.mark_deliverables_generated(session_id):
+            # The session went away between the read and the marker.
+            raise _unknown_session()
+        return build_session_view(record.session, deliverables_ready=True)
 
     @router.get("/api/sessions/{session_id}/deliverables/{name}")
     def download_deliverable(session_id: str, name: str) -> Response:
@@ -489,12 +592,26 @@ def create_router(context: ApiContext) -> APIRouter:
         The filename is the constant key, never anything a client supplied: an
         unknown ``name`` is a 404 before any lookup, and the served name and
         content type come from :data:`DELIVERABLE_MEDIA_TYPES`.
+
+        The three answers come in the same order whichever store is behind the
+        app: unknown session, unknown name, not generated. Over a versioned
+        store "generated" is the stored marker and the bundle is re-rendered
+        from the stored session (R62).
         """
-        context.require_session(session_id)
-        media_type = DELIVERABLE_MEDIA_TYPES.get(name)
-        if media_type is None:
-            raise ApiError(404, "unknown_deliverable", "no such deliverable", retryable=False)
-        bundle = context.deliverables.get(session_id)
+        versioned = context.versioned
+        bundle: Bundle | None
+        if versioned is None:
+            context.require_session(session_id)
+            media_type = _media_type(name)
+            bundle = context.deliverables.get(session_id)
+        else:
+            record = _require_record(versioned, session_id)
+            media_type = _media_type(name)
+            bundle = (
+                build_bundle(record.session, context.pricing_source)
+                if record.deliverables_generated
+                else None
+            )
         if bundle is None:
             raise ApiError(
                 409,
@@ -511,6 +628,38 @@ def create_router(context: ApiContext) -> APIRouter:
         )
 
     return router
+
+
+def _unknown_session() -> ApiError:
+    """The 404 ``unknown_session`` error: unknown and expired ids look alike (R36)."""
+    return ApiError(404, "unknown_session", "no such session", retryable=False)
+
+
+def _require_record(store: VersionedSessionStore, session_id: str) -> SessionRecord:
+    """The stored record, or 404 ``unknown_session`` — the request's one ``load`` (R55).
+
+    The id is checked first (R55 (f)): one not in the form
+    :func:`~draftsmith.web.store.new_session_id` produces is answered 404
+    ``unknown_session`` with no store call and no log record. Every versioned
+    branch of every route with a ``{session_id}`` parameter comes through here
+    before doing anything else, so a failing id is answered before
+    ``unknown_deliverable``; a schema-invalid body has already been answered
+    422 by the framework, as in v1.
+    """
+    if not is_session_id(session_id):
+        raise _unknown_session()
+    record = store.load(session_id)
+    if record is None:
+        raise _unknown_session()
+    return record
+
+
+def _media_type(name: str) -> str:
+    """The content type for a deliverable name, or 404 ``unknown_deliverable`` (R34)."""
+    media_type = DELIVERABLE_MEDIA_TYPES.get(name)
+    if media_type is None:
+        raise ApiError(404, "unknown_deliverable", "no such deliverable", retryable=False)
+    return media_type
 
 
 def _wrong_stage(expected: StageId, actual: StageId) -> ApiError:
@@ -575,6 +724,26 @@ def handle_session_limit(request: Request, exc: Exception) -> Response:
     return error_response(
         429, "session_limit", "too many live sessions; try again later", retryable=True
     )
+
+
+def handle_session_conflict(request: Request, exc: Exception) -> Response:
+    """``SessionConflictError`` → 409 ``session_conflict`` (R53).
+
+    Another request for the same session committed first; nothing of this one
+    was written. Retryable: sent again, it runs against the new state.
+    """
+    assert isinstance(exc, SessionConflictError)
+    return error_response(409, "session_conflict", SESSION_CONFLICT_MESSAGE, retryable=True)
+
+
+def handle_store_unavailable(request: Request, exc: Exception) -> Response:
+    """``StoreUnavailableError`` → 503 ``store_unavailable`` (R53).
+
+    The body is this module's fixed text. The exception's own message is not
+    read, so nothing a store or its backend said can reach a response (R60).
+    """
+    assert isinstance(exc, StoreUnavailableError)
+    return error_response(503, "store_unavailable", STORE_UNAVAILABLE_MESSAGE, retryable=True)
 
 
 def handle_stage_error(request: Request, exc: Exception) -> Response:

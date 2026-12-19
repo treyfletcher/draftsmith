@@ -105,13 +105,54 @@
     return "/api/sessions/" + encodeURIComponent(state.sessionId) + (suffix || "");
   }
 
+  /* Lowercase hexadecimal of a digest. */
+  function hex(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var text = "";
+    for (var i = 0; i < bytes.length; i += 1) {
+      text += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    }
+    return text;
+  }
+
+  /* Every POST states the SHA-256 of the exact bytes it sends as its body, in
+     the x-amz-content-sha256 header; a POST without a body states the digest
+     of zero bytes. The server neither needs nor reads the header. The hosted
+     demo's edge does: it signs each request to the origin, the payload
+     digest is part of what it signs, and for a POST it takes that digest from
+     this header. The digest is computed over the same byte array that is then
+     handed to fetch, so the two cannot disagree. */
+  function withPayloadDigest(options, bytes) {
+    if (!window.crypto || !window.crypto.subtle) {
+      /* Web Crypto exists only in a secure context: TLS, or a loopback
+         address. Say so, instead of sending a POST the edge would refuse. */
+      return Promise.reject({
+        status: 0,
+        code: "no_web_crypto",
+        message: "this page needs the Web Crypto API: open it over TLS or on a loopback address",
+        retryable: false,
+      });
+    }
+    return window.crypto.subtle.digest("SHA-256", bytes).then(function (digest) {
+      options.headers["x-amz-content-sha256"] = hex(digest);
+      return options;
+    });
+  }
+
   function request(method, path, body) {
     var options = { method: method, headers: { Accept: "application/json" } };
+    var bytes = new Uint8Array(0);
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
-      options.body = JSON.stringify(body);
+      bytes = new TextEncoder().encode(JSON.stringify(body));
+      options.body = bytes;
     }
-    return fetch(path, options).then(function (response) {
+    var prepared = method === "POST"
+      ? withPayloadDigest(options, bytes)
+      : Promise.resolve(options);
+    return prepared.then(function (ready) {
+      return fetch(path, ready);
+    }).then(function (response) {
       var contentType = response.headers.get("Content-Type") || "";
       var parsed = contentType.indexOf("application/json") === 0
         ? response.json()

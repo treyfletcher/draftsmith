@@ -22,7 +22,7 @@ from draftsmith.web.provider import create_app_from_env
 from draftsmith.web.store import InMemorySessionStore
 
 #: The fewest tests this tree may collect. Raise it when tests are added.
-COLLECTION_FLOOR = 51
+COLLECTION_FLOOR = 74
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

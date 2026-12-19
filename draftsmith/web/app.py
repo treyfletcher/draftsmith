@@ -20,13 +20,22 @@ and serve it on loopback::
 :func:`serve` refuses any non-loopback host, and a ``uvicorn --factory`` target
 works the same way as long as the factory it names binds ``127.0.0.1``. Never
 expose the port beyond loopback (Security considerations; README, T14).
+
+**Two factories, one assembly.** :func:`create_app` is the localhost factory
+and its signature is pinned (R32). The hosted demo is a different factory in a
+different module (:mod:`draftsmith.web.hosted`), not a flag on this one. Both
+build their app through :func:`assemble_app`, which is where the routes, the
+handlers, the body cap and the static mount are wired exactly once; the two
+factories differ only in what they hand it — the client, the page body, and
+the outermost layer that stamps headers on every response.
 """
 
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -53,12 +62,19 @@ from draftsmith.web.api import (
     handle_api_error,
     handle_deliverable_error,
     handle_missing_design,
+    handle_session_conflict,
     handle_session_limit,
     handle_stage_error,
+    handle_store_unavailable,
     handle_unknown_candidate,
     handle_wrong_stage,
 )
-from draftsmith.web.store import SessionLimitError, SessionStore
+from draftsmith.web.store import (
+    SessionConflictError,
+    SessionLimitError,
+    SessionStore,
+    StoreUnavailableError,
+)
 
 #: The exact policy R39 pins, byte for byte.
 CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
@@ -76,6 +92,16 @@ STATIC_DIR = Path(__file__).parent / "static"
 #: The only kind of host v1 may bind (R32; Security considerations).
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
+
+#: The app's self-description. Not served (the schema routes are disabled).
+LOCALHOST_DESCRIPTION = "Localhost AWS solutions-architect chatbot. No auth: bind 127.0.0.1 only."
+
+#: Wraps the finished application stack in its outermost ASGI layer.
+OutermostLayer = Callable[[ASGIApp], ASGIApp]
+
+#: Headers that depend on the response: called with the request path and the
+#: status code, for every response, at the outermost layer.
+PerResponseHeaders = Callable[[str, int], Mapping[str, str]]
 
 
 class PricingSnapshot(SnapshotSource, VocabularySource, Protocol):
@@ -112,16 +138,25 @@ class SecurityHeadersMiddleware:
     validation errors, and even the server's last-resort 500. Existing values
     are replaced rather than appended, so nothing downstream can weaken the
     policy or emit it twice.
+
+    ``per_response`` is the hook the hosted factory uses (R51): a pure function
+    of the request path and the status code whose headers are stamped in the
+    same place and by the same replace-not-append rule, so a header that
+    depends on the response — ``Cache-Control`` — also covers responses no
+    route generated. Localhost apps pass none and behave exactly as before.
     """
 
-    def __init__(self, app: ASGIApp, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        headers: dict[str, str] | None = None,
+        *,
+        per_response: PerResponseHeaders | None = None,
+    ) -> None:
         self.app = app
         self.headers = dict(headers if headers is not None else SECURITY_HEADERS)
-        self._encoded = [
-            (name.lower().encode("latin-1"), value.encode("latin-1"))
-            for name, value in self.headers.items()
-        ]
-        self._names = {name for name, _ in self._encoded}
+        self.per_response = per_response
+        self._encoded = _encode_headers(self.headers)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -130,16 +165,27 @@ class SecurityHeadersMiddleware:
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
+                stamped = self._encoded
+                if self.per_response is not None:
+                    extra = self.per_response(scope["path"], message["status"])
+                    stamped = {**stamped, **_encode_headers(extra)}
                 headers = [
                     (name, value)
                     for name, value in message.get("headers", [])
-                    if name.lower() not in self._names
+                    if name.lower() not in stamped
                 ]
-                headers.extend(self._encoded)
+                headers.extend(stamped.items())
                 message = {**message, "headers": headers}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+def _encode_headers(headers: Mapping[str, str]) -> dict[bytes, bytes]:
+    """Header names lower-cased and both halves encoded, as ASGI carries them."""
+    return {
+        name.lower().encode("latin-1"): value.encode("latin-1") for name, value in headers.items()
+    }
 
 
 class BodyLimitMiddleware:
@@ -283,6 +329,11 @@ def handle_unexpected_error(request: Request, exc: Exception) -> Response:
     sending this, so a real bug still surfaces with its traceback in the logs
     and in ``TestClient``.
     """
+    return internal_error_response()
+
+
+def internal_error_response() -> Response:
+    """The bare 500: the R36 shape and nothing about what went wrong."""
     return error_response(500, "internal_error", "internal error", retryable=False)
 
 
@@ -293,10 +344,20 @@ class _DraftsmithApp(FastAPI):
     would leave the last-resort 500 without a CSP. Overriding the documented
     stack builder puts :class:`SecurityHeadersMiddleware` outside everything, so
     "every HTTP response carries the headers" is true without exception.
+
+    ``outermost`` is that outside layer. It defaults to the R39 middleware as
+    is; the hosted factory supplies its own (R51, R65), which is how its
+    headers end up at this same layer rather than one further in.
     """
 
+    def __init__(
+        self, *args: Any, outermost: OutermostLayer = SecurityHeadersMiddleware, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._outermost = outermost
+
     def build_middleware_stack(self) -> ASGIApp:
-        return SecurityHeadersMiddleware(super().build_middleware_stack())
+        return self._outermost(super().build_middleware_stack())
 
 
 def create_app(
@@ -326,6 +387,51 @@ def create_app(
         socket of its own, so two apps built from equal arguments behave
         identically (R45, R46).
     """
+    return assemble_app(
+        llm_client,
+        store,
+        pricing_source=pricing_source,
+        stage_provider=stage_provider,
+        max_body_bytes=max_body_bytes,
+        static_dir=static_dir,
+    )
+
+
+def assemble_app(
+    llm_client: LLMClient,
+    store: SessionStore,
+    *,
+    pricing_source: PricingSnapshot | None = None,
+    stage_provider: StageProvider | None = None,
+    max_body_bytes: int = MAX_BODY_BYTES,
+    static_dir: Path | None = None,
+    page: bytes | None = None,
+    outermost: OutermostLayer = SecurityHeadersMiddleware,
+    description: str = LOCALHOST_DESCRIPTION,
+) -> FastAPI:
+    """Wire one app: the single assembly behind both factories.
+
+    Called with only :func:`create_app`'s arguments it builds exactly the v1
+    localhost app — that is all :func:`create_app` does. The three further
+    arguments are mechanisms, not a mode switch, and each defaults to v1's
+    behaviour:
+
+    Args:
+        llm_client: as :func:`create_app`.
+        store: as :func:`create_app`.
+        pricing_source: as :func:`create_app`.
+        stage_provider: as :func:`create_app`.
+        max_body_bytes: as :func:`create_app`.
+        static_dir: as :func:`create_app`.
+        page: the body ``GET /`` answers with. ``None`` serves ``index.html``
+            from the static directory as a file, byte for byte.
+        outermost: the layer wrapped around the whole stack; by default the
+            R39 headers and nothing else.
+        description: the app's self-description (never served).
+
+    Like :func:`create_app`, it reads no environment variable and opens no
+    socket.
+    """
     source: PricingSnapshot = (
         pricing_source if pricing_source is not None else SnapshotPricingSource()
     )
@@ -340,10 +446,11 @@ def create_app(
     app = _DraftsmithApp(
         title="draftsmith",
         version=__version__,
-        description="Localhost AWS solutions-architect chatbot. No auth: bind 127.0.0.1 only.",
+        description=description,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        outermost=outermost,
     )
     #: Handy for tests and for a future entry point; the routes use the closure.
     app.state.context = context
@@ -355,6 +462,8 @@ def create_app(
     app.add_exception_handler(UnknownCandidateError, handle_unknown_candidate)
     app.add_exception_handler(MissingDesignError, handle_missing_design)
     app.add_exception_handler(SessionLimitError, handle_session_limit)
+    app.add_exception_handler(SessionConflictError, handle_session_conflict)
+    app.add_exception_handler(StoreUnavailableError, handle_store_unavailable)
     app.add_exception_handler(StageError, handle_stage_error)
     app.add_exception_handler(DeliverableError, handle_deliverable_error)
     app.add_exception_handler(BodyTooLargeError, handle_body_too_large)
@@ -367,10 +476,20 @@ def create_app(
     index = assets / "index.html"
     app.mount("/static", StaticFiles(directory=assets), name="static")
 
-    @app.get("/", include_in_schema=False)
-    def chat_page() -> FileResponse:
-        """The single-page chat UI (R34, R38)."""
-        return FileResponse(index, media_type="text/html; charset=utf-8")
+    if page is None:
+
+        @app.get("/", include_in_schema=False)
+        def chat_page() -> FileResponse:
+            """The single-page chat UI (R34, R38)."""
+            return FileResponse(index, media_type="text/html; charset=utf-8")
+
+    else:
+        body = page
+
+        @app.get("/", include_in_schema=False)
+        def supplied_page() -> Response:
+            """The chat UI, from the body the factory computed when it built the app."""
+            return Response(content=body, media_type="text/html; charset=utf-8")
 
     return app
 
