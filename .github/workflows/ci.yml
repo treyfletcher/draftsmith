@@ -146,3 +146,58 @@ jobs:
         run: python hosting/build_package.py
       - name: Verify the archive the build wrote, V1-V7 (R72)
         run: python hosting/verify_package.py dist/draftsmith-lambda.zip
+
+  # Both Terraform roots, checked with no AWS credentials and no backend (R80):
+  # formatting, then `init -backend=false -lockfile=readonly` and `validate`
+  # for infra/demo and infra/bootstrap, then `terraform test` in infra/demo,
+  # whose test files use a mocked provider. `-lockfile=readonly` makes a
+  # missing or stale provider lock a failure instead of a silent re-lock.
+  # `terraform test` reports success when it finds nothing to run, so the
+  # last step also counts the `run` blocks in the test files and fails unless
+  # at least that many runs passed — and fails if there are no test files or
+  # no run blocks at all. Terraform is pinned to one exact version here; the
+  # separate `terraform` job above keeps its own 1.9.8 pin for the rendered
+  # skeletons. A guard in tests/ fails if this job is removed, made
+  # non-blocking or narrowed. BLOCKING — no continue-on-error.
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+      - name: No AWS credentials in this job
+        run: |
+          for var in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE; do
+            if [ -n "${!var:-}" ]; then echo "$var is set; this job must run without credentials"; exit 1; fi
+          done
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive infra
+      - name: init (no backend, committed lock only) and validate, both roots
+        run: |
+          set -euo pipefail
+          for root in infra/demo infra/bootstrap; do
+            echo "== $root"
+            terraform -chdir="$root" init -backend=false -lockfile=readonly -input=false -no-color
+            terraform -chdir="$root" validate -no-color
+          done
+      - name: terraform test in infra/demo, at least one passed run per run block
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(infra/demo/tests/*.tftest.hcl)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "infra/demo/tests has no .tftest.hcl file"; exit 1
+          fi
+          declared=$(awk '/^run[[:space:]]+"/ { n++ } END { print n + 0 }' "${files[@]}")
+          if [ "$declared" -lt 1 ]; then
+            echo "the test files declare no run block"; exit 1
+          fi
+          terraform -chdir=infra/demo test -no-color | tee terraform-test.log
+          passed=$(sed -nE 's/.*[^0-9]([0-9]+) passed.*/\1/p' terraform-test.log | tail -n 1)
+          passed=${passed:-0}
+          echo "run blocks declared: $declared; runs passed: $passed"
+          if [ "$passed" -lt "$declared" ]; then
+            echo "fewer runs passed than the test files declare"; exit 1
+          fi
