@@ -21,3 +21,9 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Terraform (R81): provider caches, state and variable files never committed.
+# The provider lock files (.terraform.lock.hcl) are committed.
+.terraform/
+*.tfstate*
+*.tfvars
