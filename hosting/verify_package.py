@@ -18,7 +18,9 @@ rule is computed here from R72's wording and the working tree alone:
   the archive's ``draftsmith/`` holds nothing else.
 * **V3** — neither adapter module is present, nor a top-level ``anthropic``.
 * **V4** — nothing from the repository's other trees, no VCS data, no
-  environment file, key, Terraform state or variables file.
+  environment file, PEM file, Terraform state or variables file — with one
+  exemption by exact path, ``botocore/cacert.pem``, which passes only while
+  its content is a certificate bundle and nothing else.
 * **V5** — within the Lambda zip quotas.
 * **V6** — every compiled extension is for CPython 3.12 (or the stable ABI)
   on x86_64 Linux.
@@ -64,6 +66,12 @@ FORBIDDEN_ROOT_DIRS: Final = frozenset(
 #: Lambda's zip quotas (A26): 50 MB uploaded, 250 MB unzipped.
 MAX_ZIP_BYTES: Final = 50 * 1024 * 1024
 MAX_UNZIPPED_BYTES: Final = 250 * 1024 * 1024
+
+#: The one PEM file V4 exempts, by exact archive path: the CA bundle botocore
+#: uses for TLS when certifi is absent, as it is from the closure (R72).
+EXEMPT_CA_BUNDLE: Final = "botocore/cacert.pem"
+CERTIFICATE_BEGIN: Final = "-----BEGIN CERTIFICATE-----"
+CERTIFICATE_END: Final = "-----END CERTIFICATE-----"
 
 #: The only extension-module tags the function's platform can load (V6).
 ALLOWED_EXTENSION_TAGS: Final = ("cpython-312-x86_64-linux-gnu", "abi3")
@@ -201,10 +209,53 @@ def v4_reason(name: str) -> str | None:
     return None
 
 
-def check_v4(names: Iterable[str]) -> list[str]:
-    """Nothing that belongs to the repository's other trees, and nothing secret-shaped."""
+def ca_bundle_problem(data: bytes) -> str | None:
+    """Why the exempted CA bundle is not a certificate bundle and nothing else, or ``None``. Pure.
+
+    It must be ASCII; hold at least one complete ``CERTIFICATE`` block; have
+    no ``-----BEGIN `` or ``-----END `` line of any other kind (a line that
+    merely contains either marker counts); never contain ``PRIVATE KEY``;
+    and have nothing outside a block but empty lines and ``#`` comments.
+    """
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return "not ASCII text"
+    if "PRIVATE KEY" in text:
+        return "contains PRIVATE KEY"
+    inside = False
+    blocks = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        if "-----BEGIN " in line or "-----END " in line:
+            if line == CERTIFICATE_BEGIN and not inside:
+                inside = True
+            elif line == CERTIFICATE_END and inside:
+                inside = False
+                blocks += 1
+            else:
+                return f"line {number} is not a matching CERTIFICATE marker"
+        elif not inside and line and not line.startswith("#"):
+            return f"line {number} is text outside a certificate block"
+    if inside:
+        return "a certificate block is not closed"
+    if blocks == 0:
+        return "no certificate block"
+    return None
+
+
+def check_v4(read: Callable[[str], bytes], names: Iterable[str]) -> list[str]:
+    """Nothing that belongs to the repository's other trees, and nothing secret-shaped.
+
+    The exempted CA bundle is judged on its content instead of its name;
+    a file of that name anywhere else is an ordinary PEM file.
+    """
     problems = []
     for name in sorted(names):
+        if name == EXEMPT_CA_BUNDLE:
+            reason = ca_bundle_problem(read(name))
+            if reason is not None:
+                problems.append(violation("V4", f"exempted CA bundle {reason}: {name}"))
+            continue
         reason = v4_reason(name)
         if reason is not None:
             problems.append(violation("V4", f"{reason}: {name}"))
@@ -309,7 +360,7 @@ def static_violations(
             *check_v1(names),
             *check_v2(read, names, source_root),
             *check_v3(names),
-            *check_v4(names),
+            *check_v4(read, names),
             *check_v5(
                 zip_path.stat().st_size,
                 members,
