@@ -19,9 +19,11 @@ import importlib
 import io
 import itertools
 import re
+import stat
 import subprocess
 import sys
 import tomllib
+import warnings
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -531,6 +533,409 @@ class TestVerifierHoles:
         assert verifier.v4_reason("./pkg/.env") is not None
         assert verifier.v6_reason("./pkg/x.cpython-311-x86_64-linux-gnu.so", ELF_X86_64)
         assert verifier.check_v1(["./lambda_handler.py", "./draftsmith/__init__.py"]) != []
+
+
+# --- The 2026-12-20 rules: V0, and V2-V4, V6, V7 as amended ---------------------------------------
+
+#: Unix modes for the high half of ``external_attr``.
+FILE_MODE = stat.S_IFREG | 0o644
+DIR_MODE = stat.S_IFDIR | 0o755
+LINK_MODE = stat.S_IFLNK | 0o777
+
+
+def entry(name: str, mode: int | None = None) -> zipfile.ZipInfo:
+    """A member with an explicit Unix mode (``None``: no mode at all, as some tools write)."""
+    info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+    info.create_system = 3
+    info.external_attr = 0 if mode is None else mode << 16
+    return info
+
+
+def write_entries(path: Path, members: dict[str, bytes], extra: list[tuple[Any, bytes]]) -> Path:
+    """``members`` written as ordinary files, then ``extra`` — names or ``ZipInfo`` —
+    exactly as given, repeats included."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on a repeated name; that is the point
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
+            for name, data in members.items():
+                archive.writestr(name, data)
+            for item, data in extra:
+                archive.writestr(item, data)
+    return path
+
+
+def stored_with_nul(path: Path, placeholder: str, stored: bytes) -> Path:
+    """Rewrite one member's stored name, in its local and central headers, to
+    ``stored`` (same length) — the way to put a NUL in a name, which zipfile
+    will not write."""
+    old = placeholder.encode("ascii")
+    assert len(old) == len(stored)
+    data = path.read_bytes()
+    assert data.count(old) == 2, "one local and one central header"
+    path.write_bytes(data.replace(old, stored))
+    return path
+
+
+#: (malformed name, its canonical spelling, the V0 reason) — the AC27 list.
+MALFORMED = {
+    "dot-slash": ("./draftsmith/x.py", "draftsmith/x.py", "'.' or '..' path component"),
+    "dot-component": ("draftsmith/./x.py", "draftsmith/x.py", "'.' or '..' path component"),
+    "double-slash": ("draftsmith//x.py", "draftsmith/x.py", "empty path component"),
+    "dot-dot": ("draftsmith/../x.py", "x.py", "'.' or '..' path component"),
+    "absolute": ("/abs.py", "abs.py", "absolute path"),
+    "backslash": ("pkg\\x.py", "pkg/x.py", "backslash in name"),
+    "drive-letter": ("C:x.py", "Cx.py", "colon in name"),
+    "slash-dot-slash-at-end": ("pkg/x/./", "pkg/x/", "'.' or '..' path component"),
+    "two-trailing-slashes": ("pkg/x//", "pkg/x/", "empty path component"),
+}
+
+
+class TestV0WellFormedNames:
+    """R72 V0 (2026-12-20, S45): every member name canonical, none repeated,
+    no symbolic link; reported as V0 while the other rules still run."""
+
+    @pytest.fixture()
+    def tree(self, source: Path) -> Path:
+        """The synthetic working tree with one more module, so that the
+        canonical spelling ``draftsmith/x.py`` is a file the package has."""
+        (source / "draftsmith" / "x.py").write_bytes(b"X = 1\n")
+        return source
+
+    @pytest.mark.parametrize("case", list(MALFORMED))
+    def test_ac27_v0_rejects_each_malformed_spelling_and_passes_the_canonical_one(
+        self, verifier: ModuleType, tmp_path: Path, tree: Path, case: str
+    ) -> None:
+        malformed, canonical, reason = MALFORMED[case]
+        members = compliant_members(tree)
+        if canonical == "draftsmith/x.py":
+            members.pop(canonical)  # the case's own member is added below, spelled each way
+        data = b"X = 1\n"
+        directory = canonical.endswith("/")
+        good = write_entries(
+            tmp_path / "good.zip",
+            members,
+            [(entry(canonical, DIR_MODE if directory else FILE_MODE), b"" if directory else data)],
+        )
+        assert verifier.static_violations(good, tree) == []
+        bad = write_entries(
+            tmp_path / "bad.zip",
+            members,
+            [(entry(malformed, DIR_MODE if directory else FILE_MODE), b"" if directory else data)],
+        )
+        found = verifier.static_violations(bad, tree)
+        assert f"V0: {reason}: {malformed!r}" in found, found
+
+    def test_ac27_v0_judges_the_stored_name_so_a_nul_is_seen(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """A-n13. zipfile cuts a name at its NUL when it reads it: the member
+        below reads as ``pkg/x``, which is canonical. The stored name is not."""
+        archive = write_entries(
+            tmp_path / "nul.zip", compliant_members(source), [(entry("pkg/xA.py", FILE_MODE), b"")]
+        )
+        stored_with_nul(archive, "pkg/xA.py", b"pkg/x\0.py")
+        with zipfile.ZipFile(archive) as opened:
+            (info,) = [i for i in opened.infolist() if i.orig_filename.startswith("pkg/x")]
+        assert info.filename == "pkg/x" and info.orig_filename == "pkg/x\0.py"
+        assert verifier.v0_name_reason(info.filename) is None, "the premise: the read name is fine"
+        assert verifier.static_violations(archive, source) == ["V0: NUL in name: 'pkg/x\\x00.py'"]
+
+    def test_ac27_v0_counts_a_nul_name_with_the_name_it_reads_as(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """A-n13's other half: repeats are counted on the name extraction
+        uses, so ``pkg/x\\0.py`` beside a real ``pkg/x`` is a repeat as well."""
+        archive = write_entries(
+            tmp_path / "nul2.zip",
+            compliant_members(source),
+            [(entry("pkg/x", FILE_MODE), b"real"), (entry("pkg/xA.py", FILE_MODE), b"other")],
+        )
+        stored_with_nul(archive, "pkg/xA.py", b"pkg/x\0.py")
+        found = verifier.static_violations(archive, source)
+        assert "V0: 2 members share the path 'pkg/x'" in found, found
+
+    @pytest.mark.parametrize(
+        ("extra", "line"),
+        [
+            (
+                [(entry("pkg/dup.py", FILE_MODE), b"a"), (entry("pkg/dup.py", FILE_MODE), b"b")],
+                "V0: 2 members share the path 'pkg/dup.py'",
+            ),
+            (
+                [(entry("pkg/x", FILE_MODE), b"a"), (entry("pkg/x/", DIR_MODE), b"")],
+                "V0: 2 members share the path 'pkg/x'",
+            ),
+            (
+                [(entry("pkg/x/", DIR_MODE), b""), (entry("pkg/x/", DIR_MODE), b"")],
+                "V0: 2 members share the path 'pkg/x'",
+            ),
+            (
+                [(entry("pkg/link", LINK_MODE), b"../draftsmith/__init__.py")],
+                "V0: symbolic link: 'pkg/link'",
+            ),
+            (
+                [(entry("draftsmith/__init__.py", FILE_MODE), b"REPLACED = True\n")],
+                "V0: 2 members share the path 'draftsmith/__init__.py'",
+            ),
+        ],
+        ids=[
+            "two-files",
+            "file-and-directory",
+            "two-directories",
+            "symlink",
+            "repeated-package-file",
+        ],
+    )
+    def test_ac27_v0_rejects_repeats_and_symbolic_links(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any, line: str
+    ) -> None:
+        archive = write_entries(tmp_path / "bad.zip", compliant_members(source), extra)
+        found = verifier.static_violations(archive, source)
+        assert line in found, found
+        assert [f for f in found if f.startswith("V0")] == [line]
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            [(entry("pkg/dup.py", FILE_MODE), b"a")],
+            [(entry("pkg/x/", DIR_MODE), b""), (entry("pkg/x/y.py", FILE_MODE), b"a")],
+            [(entry("pkg/link", FILE_MODE), b"../draftsmith/__init__.py")],
+            [(entry("pkg/no-mode.py"), b"a"), (entry("pkg/no-mode-dir/"), b"")],
+        ],
+        ids=["one-file", "directory-and-its-file", "same-member-as-a-file", "no-unix-mode"],
+    )
+    def test_ac27_v0_control_the_canonical_counterparts_pass(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any
+    ) -> None:
+        archive = write_entries(tmp_path / "good.zip", compliant_members(source), extra)
+        assert verifier.static_violations(archive, source) == []
+
+    @pytest.mark.parametrize(
+        ("info", "data", "reason"),
+        [
+            (entry("pkg/x/", FILE_MODE), b"", "a file named like a directory entry"),
+            (entry("pkg/x/", DIR_MODE), b"payload", "a file named like a directory entry"),
+            (entry("pkg/x/"), b"payload", "a file named like a directory entry"),
+            (entry("pkg/x", DIR_MODE), b"", "a directory entry without a trailing '/'"),
+        ],
+        ids=["slash-but-file-mode", "slash-but-content", "slash-no-mode-but-content", "dir-mode"],
+    )
+    def test_ac27_v0_a_directory_entry_is_what_its_name_and_its_mode_agree_on(
+        self,
+        verifier: ModuleType,
+        tmp_path: Path,
+        source: Path,
+        info: zipfile.ZipInfo,
+        data: bytes,
+        reason: str,
+    ) -> None:
+        """A-n13's reading of "only a directory entry may end in /": the
+        entry's Unix mode and size must agree with its name. Extractors
+        disagree on an entry whose name and mode disagree, so it is refused."""
+        archive = write_entries(tmp_path / "bad.zip", compliant_members(source), [(info, data)])
+        found = verifier.static_violations(archive, source)
+        assert [f for f in found if f.startswith("V0")] == [f"V0: {reason}: {info.filename!r}"]
+
+    def test_ac27_v0_reports_and_the_other_rules_still_run(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        members = compliant_members(source)
+        members[".env"] = b"SECRET=1\n"
+        archive = write_entries(
+            tmp_path / "both.zip", members, [(entry("/abs.py", FILE_MODE), b"")]
+        )
+        assert rules(verifier.static_violations(archive, source)) == {"V0", "V4"}
+
+    def test_r72_v7_extracts_nothing_v0_refused(
+        self, any_platform: ModuleType, tmp_path: Path
+    ) -> None:
+        stub = stub_archive(any_platform, tmp_path)
+        with zipfile.ZipFile(stub, "a") as archive:
+            archive.writestr("./draftsmith/extra_module.py", b"X = 1\n")
+        assert any_platform.check_v7(stub) == ["V7: refusing to extract an archive that breaks V0"]
+
+    def test_ac27_bug15_the_package_with_the_two_dotted_members_appended_is_rejected(
+        self, verifier: ModuleType, tmp_path: Path
+    ) -> None:
+        """AC27's BUG-15 case on the working tree itself packaged (the real
+        archive needs PyPI; the same two members appended to it were refused
+        by hand — see the test report)."""
+        members = {"lambda_handler.py": (HOSTING_DIR / "lambda_handler.py").read_bytes()}
+        for name, path in verifier.expected_package_files(REPO_ROOT).items():
+            members[name] = path.read_bytes()
+        archive = write_zip(tmp_path / "real.zip", members)
+        assert verifier.static_violations(archive, REPO_ROOT) == []
+        changed = (REPO_ROOT / "draftsmith" / "__init__.py").read_bytes() + b"\nX = 1\n"
+        with zipfile.ZipFile(archive, "a") as appended:
+            appended.writestr("./draftsmith/__init__.py", changed)
+            appended.writestr("./draftsmith/extra_module.py", b"X = 1\n")
+        found = verifier.static_violations(archive, REPO_ROOT)
+        assert found == [
+            "V0: '.' or '..' path component: './draftsmith/__init__.py'",
+            "V0: '.' or '..' path component: './draftsmith/extra_module.py'",
+            "V2: not in the working tree: ./draftsmith/__init__.py",
+            "V2: not in the working tree: ./draftsmith/extra_module.py",
+        ]
+
+
+class TestRulesAsAmendedOn20261220:
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ([(entry("tests/", DIR_MODE), b"")], "V4: repository tree tests/: tests/"),
+            ([(entry(".git/", DIR_MODE), b"")], "V4: version-control data: .git/"),
+            ([(entry("Tests/", DIR_MODE), b"")], "V4: repository tree tests/: Tests/"),
+            ([(entry("pkg/.ENV/", DIR_MODE), b"")], "V4: environment file: pkg/.ENV/"),
+        ],
+        ids=["tests", "git", "Tests", "env-directory"],
+    )
+    def test_ac27_v4_judges_empty_directory_entries(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any, expected: str
+    ) -> None:
+        archive = write_entries(tmp_path / "dirs.zip", compliant_members(source), extra)
+        assert verifier.static_violations(archive, source) == [expected]
+
+    def test_ac27_v4_control_nested_tree_names_as_directory_entries_pass(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        extra = [(entry(name, DIR_MODE), b"") for name in ("boto3/docs/", "anyio/tests/", "x/")]
+        archive = write_entries(tmp_path / "dirs.zip", compliant_members(source), extra)
+        assert verifier.static_violations(archive, source) == []
+
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("pkg/KEY.PEM", "PEM file"),
+            ("pkg/.ENV", "environment file"),
+            ("prod.TFVARS", "Terraform variables file"),
+            ("Docs/x.md", "repository tree docs/"),
+            ("INFRA/demo/main.tf", "repository tree infra/"),
+            ("Tests_Browser/x.py", "repository tree tests_browser/"),
+            ("pkg/.GIT/config", "version-control data"),
+            ("pkg/.GitIgnore", "version-control data"),
+            ("TERRAFORM.TFSTATE.BACKUP", "Terraform state"),
+            ("botocore/CACERT.PEM", "PEM file"),
+            ("Botocore/cacert.pem", "PEM file"),
+        ],
+    )
+    def test_ac27_v4_is_case_insensitive_and_the_exemption_is_exact(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, name: str, reason: str
+    ) -> None:
+        """S46. ``botocore/CACERT.PEM`` holds the certificate-only bundle that
+        passes at ``botocore/cacert.pem``; it is judged as an ordinary PEM file."""
+        members = compliant_members(source)
+        members[name] = CA_BUNDLE.encode("ascii")
+        assert violations(verifier, tmp_path, source, members) == [f"V4: {reason}: {name}"]
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            (
+                [(entry("draftsmith/adapters/bedrock/__init__.py", FILE_MODE), b"import boto3\n")],
+                {"V2", "V3"},
+            ),
+            ([(entry("draftsmith/adapters/anthropic/", DIR_MODE), b"")], {"V3"}),
+            ([(entry("draftsmith/adapters/bedrock/", DIR_MODE), b"")], {"V3"}),
+            (
+                [(entry("draftsmith/adapters/anthropic/client.py", FILE_MODE), b"")],
+                {"V2", "V3"},
+            ),
+        ],
+        ids=["bedrock-package", "anthropic-directory-entry", "bedrock-directory-entry", "nested"],
+    )
+    def test_ac27_v3_names_an_adapter_in_any_form(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any, expected: set[str]
+    ) -> None:
+        archive = write_entries(tmp_path / "adapter.zip", compliant_members(source), extra)
+        found = verifier.static_violations(archive, source)
+        assert rules(found) == expected, found
+        (name,) = [name for name, _ in [(e.filename, d) for e, d in extra]]
+        assert f"V3: omitted adapter present: {name}" in found
+
+    @pytest.mark.parametrize(
+        ("name", "named"),
+        [
+            # A-n14: the adapter's bytecode, one level further down, is named
+            ("draftsmith/adapters/__pycache__/bedrock.cpython-312.pyc", True),
+            ("draftsmith/adapters/__pycache__/anthropic.cpython-312.opt-1.pyc", True),
+            ("draftsmith/adapters/bedrock.pyc", True),
+            # and nothing else of the same shape
+            ("draftsmith/adapters/__pycache__/sample.cpython-312.pyc", False),
+            ("draftsmith/adapters/__pycache__/", False),
+            ("draftsmith/adapters/__pycache__/x/bedrock.pyc", False),
+            ("draftsmith/adapters/sample/bedrock.py", False),
+            ("draftsmith/adapters/bedrockish.py", False),
+            ("draftsmith/bedrock.py", False),
+            ("pkg/adapters/__pycache__/bedrock.cpython-312.pyc", False),
+        ],
+    )
+    def test_r72_v3_names_adapter_bytecode_and_nothing_beside_it(
+        self, verifier: ModuleType, name: str, named: bool
+    ) -> None:
+        """A-n14, accepted: stricter than the ruled text by exactly the
+        adapter's bytecode under ``adapters/__pycache__/``. A compliant
+        archive never holds that file (V2 refuses it as well), so this
+        refuses nothing the ruling would let through."""
+        assert (verifier.check_v3([name]) != []) is named
+
+    @pytest.mark.parametrize(
+        ("name", "header", "ok"),
+        [
+            ("pkg/libfast.cpython-311-x86_64-linux-gnu.so", ELF_X86_64, False),
+            ("pkg/libfast.cpython-312-x86_64-linux-gnu.so", ELF_X86_64, True),
+            ("pkg/x.libs/libz-1a2b.so.1", ELF_X86_64, True),
+            ("pkg/libz.so", ELF_X86_64, True),
+            ("pkg/fast.so", ELF_X86_64, False),
+            ("pkg/x.libs/fast.cpython-311-x86_64-linux-gnu.so", ELF_X86_64, False),
+            ("pkg/libfast.abi3.so", ELF_X86_64, True),
+            ("pkg/libfast.pypy310-pp73-x86_64-linux-gnu.so", ELF_X86_64, False),
+            ("pkg/libz.so", ELF_AARCH64, False),
+            ("pkg/x.libs/libz-1a2b.so.1", ELF_AARCH64, False),
+        ],
+    )
+    def test_ac27_v6_judges_every_tagged_extension_by_its_tag(
+        self,
+        verifier: ModuleType,
+        tmp_path: Path,
+        source: Path,
+        name: str,
+        header: bytes,
+        ok: bool,
+    ) -> None:
+        """BUG-14 as ruled: a ``.<tag>.so`` is an extension module whatever
+        its directory and prefix; an untagged one passes only as a bundled
+        library; every shared object is an x86_64 ELF."""
+        members = compliant_members(source)
+        members[name] = header
+        found = violations(verifier, tmp_path, source, members)
+        assert (found == []) is ok, found
+        assert ok or rules(found) == {"V6"}
+
+    @pytest.mark.parametrize(
+        "key", ["sys_path", "loaded_from", "page", "fonts", "create", "bedrock"]
+    )
+    def test_ac27_v7_a_report_missing_any_evidence_is_a_violation(
+        self, verifier: ModuleType, key: str
+    ) -> None:
+        fonts = {"a.woff2": "1" * 64}
+        report = good_report(verifier, "/r", fonts)
+        assert verifier.judge_v7(report, "/r", fonts) == []
+        del report[key]
+        found = verifier.judge_v7(report, "/r", fonts)
+        assert f"V7: the report lacks {key!r}" in found, found
+
+    @pytest.mark.parametrize("key", ["sys_path", "loaded_from"])
+    def test_r72_v7_empty_evidence_is_not_missing_evidence(
+        self, verifier: ModuleType, key: str
+    ) -> None:
+        """An empty import path or module list is a report with nothing
+        wrong in it, which the subprocess cannot produce; what is pinned is
+        that only *absence* is a violation (R72's wording), so the two are not
+        confused by a later refactor."""
+        fonts = {"a.woff2": "1" * 64}
+        report = good_report(verifier, "/r", fonts)
+        report[key] = [] if key == "sys_path" else {}
+        assert verifier.judge_v7(report, "/r", fonts) == []
 
 
 # --- V4's helpers and V5, V6 directly -------------------------------------------------------------
