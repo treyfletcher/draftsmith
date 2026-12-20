@@ -425,6 +425,96 @@ class TestOnlyThroughCloudFrontR77:
 
 # --- R78: the distribution ------------------------------------------------------------------
 
+#: R78's managed policies for each behaviour, as the data source each must name.
+BEHAVIOUR_POLICIES = {
+    "default_cache_behavior": {
+        "cache_policy_id": "Managed-CachingDisabled",
+        "origin_request_policy_id": "Managed-AllViewerExceptHostHeader",
+        "response_headers_policy_id": "Managed-SecurityHeadersPolicy",
+    },
+    "ordered_cache_behavior": {
+        "cache_policy_id": "Managed-CachingOptimized",
+        "origin_request_policy_id": "Managed-AllViewerExceptHostHeader",
+        "response_headers_policy_id": "Managed-SecurityHeadersPolicy",
+    },
+}
+
+
+def behaviour_policy_problems(root: Any) -> list[str]:
+    """R80 (c) as amended (S44): which managed policy each behaviour uses,
+    read from the configuration — the wiring the mocked runs cannot see.
+    Each policy must be a reference to one of this root's lookups, and that
+    lookup must ask for the managed policy R78 names."""
+    problems = []
+    distribution = root.resource("aws_cloudfront_distribution.demo")
+    ev = evaluator(root)
+    for kind, wanted in BEHAVIOUR_POLICIES.items():
+        behaviours = distribution.children(kind)
+        if len(behaviours) != 1:
+            problems.append(f"{len(behaviours)} {kind} blocks")
+            continue
+        for attribute, policy in wanted.items():
+            tree = behaviours[0].attributes.get(attribute)
+            reference = None if tree is None else ev.evaluate(tree)
+            if not (isinstance(reference, Ref) and reference.path.startswith("data.")):
+                problems.append(f"{kind}.{attribute} is not a managed-policy lookup")
+                continue
+            address = reference.path.removeprefix("data.").removesuffix(".id")
+            lookup = root.data.get(address)
+            name = None if lookup is None else ev.evaluate(lookup.attributes["name"])
+            if not reference.path.endswith(".id") or name != policy:
+                problems.append(f"{kind}.{attribute} uses {name or reference.path}, not {policy}")
+    return problems
+
+
+POLICY_BREAKS = {
+    "default-behaviour-caches": (
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id\n",
+    ),
+    "static-behaviour-never-caches": (
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id\n",
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
+    ),
+    "caching-disabled-lookup-renamed": (
+        '  name = "Managed-CachingDisabled"\n',
+        '  name = "Managed-CachingOptimized"\n',
+    ),
+    "origin-request-lookup-renamed": (
+        '  name = "Managed-AllViewerExceptHostHeader"\n',
+        '  name = "Managed-AllViewer"\n',
+    ),
+    "a-literal-policy-id": (
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
+        '    cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"\n',
+    ),
+    "the-lookups-arn-not-its-id": (
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
+        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.arn\n",
+    ),
+}
+
+
+class TestBehaviourPoliciesR80c:
+    def test_ac28_each_behaviour_uses_the_managed_policies_r78_names(self, root: Any) -> None:
+        assert behaviour_policy_problems(root) == []
+
+    @pytest.mark.parametrize("case", list(POLICY_BREAKS))
+    def test_ac28_the_same_reading_fails_when_a_behaviour_is_rewired(
+        self, tmp_path: Path, case: str
+    ) -> None:
+        """AC28 (amended 2026-12-20): "shown to fail when the default
+        behaviour is pointed at the caching policy" — the first sample."""
+        old, new = POLICY_BREAKS[case]
+        copy = tmp_path / "demo"
+        shutil.copytree(DEMO, copy, ignore=shutil.ignore_patterns("tests", ".terraform*"))
+        main = copy / "main.tf"
+        text = main.read_text(encoding="utf-8")
+        assert text.count(old) == 1, old
+        main.write_text(text.replace(old, new), encoding="utf-8")
+        assert behaviour_policy_problems(read_root(copy)) != []
+
+
 SEVEN_METHODS = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
 
 

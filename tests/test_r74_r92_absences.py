@@ -423,7 +423,9 @@ FILE_SAMPLES = {
     "url_override.tf": 'resource "aws_lambda_function_url" "demo" {\n}\n',
     "override.tf.json": "{}\n",
     "terraform.tfvars": "reserved_concurrency = 1000\n",
+    "ceilings.auto.tfvars": "reserved_concurrency = 1000\n",
     "ceilings.auto.tfvars.json": '{"reserved_concurrency": 1000}\n',
+    "terraform.tfvars.json": '{"reserved_concurrency": 1000}\n',
     "main.tofu": "",
 }
 
@@ -568,3 +570,145 @@ class TestNoFallbackR90:
         for name, function in sorted(FALLBACK_ALLOWED):
             code = "\n".join(line.split("#", 1)[0] for line in texts[name].splitlines())
             assert re.search(rf"\b{function}\s*\(", code), (name, function)
+
+
+# --- R80 (e), item by item ----------------------------------------------------------------------
+#
+# R80 (e) (ratified 2026-12-20, S48) lists what the offline checks refuse.
+# AC28 asks for each prohibition to be shown failing on a sample. The checks
+# live beside the requirement they serve; this table names, for each item of
+# R80 (e) as written, the sample that breaks it and the judgement that must
+# say so, and runs them — so an item cannot lose its control unnoticed.
+
+
+def _r80e_root_file(name: str, text: str) -> Any:
+    def run(tmp_path: Path) -> list[str]:
+        copy = copy_root(tmp_path, DEMO)
+        (copy / name).write_text(text, encoding="utf-8")
+        return root_file_problems(copy)
+
+    return run
+
+
+def _r80e_root_directory(tmp_path: Path) -> list[str]:
+    copy = copy_root(tmp_path, BOOTSTRAP)
+    (copy / "modules").mkdir()
+    return root_file_problems(copy)
+
+
+def _r80e_tests_entry(name: str, directory: bool = False) -> Any:
+    def run(tmp_path: Path) -> list[str]:
+        copy = tmp_path / "tests"
+        shutil.copytree(DEMO / "tests", copy)
+        if directory:
+            (copy / name).mkdir()
+        else:
+            (copy / name).write_text("{}\n", encoding="utf-8")
+        return test_directory_problems(copy)
+
+    return run
+
+
+def _r80e_ignore(case: str) -> Any:
+    def run(tmp_path: Path) -> list[str]:
+        name, address, sample = IGNORE_SAMPLES[case]
+        copy = copy_root(tmp_path, ROOTS[name])
+        add_to_copy(copy, Absent(name, address, (), "block", "lifecycle", sample, ""))
+        return ignore_changes_problems(copy)
+
+    return run
+
+
+def _r80e_dynamic(case: str) -> Any:
+    def run(tmp_path: Path) -> list[str]:
+        name, address, sample = DYNAMIC_SAMPLES[case]
+        copy = copy_root(tmp_path, ROOTS[name])
+        add_to_copy(copy, Absent(name, address, (), "block", "dynamic", sample, ""))
+        return dynamic_block_problems(copy)
+
+    return run
+
+
+def _r80e_workflow(job_name: str, old: str, new: str) -> Any:
+    def run(tmp_path: Path) -> list[str]:
+        from .test_infra_package_ci_wiring import (
+            WORKFLOW,
+            blocking_problems,
+            job,
+            replace_in_job,
+            workflow_problems,
+        )
+
+        text = WORKFLOW.read_text(encoding="utf-8")
+        if job_name:
+            text = replace_in_job(text, job_name, old, new)
+            return blocking_problems(job_name, job(job_name, text))
+        assert text.count(old) == 1, old
+        return workflow_problems(text.replace(old, new))
+
+    return run
+
+
+PACKAGE_HEAD = "  package:\n    runs-on: ubuntu-latest\n"
+INFRA_HEAD = "  infra:\n    runs-on: ubuntu-latest\n"
+FMT_STEP = "      - name: terraform fmt -check\n"
+
+R80E = {
+    "ignore_changes on the function": _r80e_ignore("the-kill-switch-on-the-function"),
+    "ignore_changes on the deploy policy": _r80e_ignore("the-pinned-policy-on-the-deploy-role"),
+    "a dynamic block in the demo root": _r80e_dynamic("cors-on-the-function-url"),
+    "a dynamic block in the bootstrap root": _r80e_dynamic("second-notification-set-on-the-budget"),
+    "a *.tf.json file": _r80e_root_file("resource.tf.json", FILE_SAMPLES["resource.tf.json"]),
+    "an override.tf": _r80e_root_file("override.tf", FILE_SAMPLES["override.tf"]),
+    "a *_override.tf": _r80e_root_file("url_override.tf", FILE_SAMPLES["url_override.tf"]),
+    "a terraform.tfvars": _r80e_root_file("terraform.tfvars", FILE_SAMPLES["terraform.tfvars"]),
+    "a *.auto.tfvars": _r80e_root_file(
+        "ceilings.auto.tfvars", FILE_SAMPLES["ceilings.auto.tfvars"]
+    ),
+    "an unexpected directory in a root": _r80e_root_directory,
+    "a non-.tftest.hcl file under infra/demo/tests": _r80e_tests_entry("x.tftest.json"),
+    "a directory other than fixtures/ under infra/demo/tests": _r80e_tests_entry("mocks", True),
+    "a job key but runs-on and steps (package)": _r80e_workflow(
+        "package", PACKAGE_HEAD, PACKAGE_HEAD + "    timeout-minutes: 5\n"
+    ),
+    "a job key but runs-on and steps (infra)": _r80e_workflow(
+        "infra", INFRA_HEAD, INFRA_HEAD + "    env:\n      X: y\n"
+    ),
+    "a step key but name, uses, with and run": _r80e_workflow(
+        "infra", FMT_STEP, FMT_STEP + "        timeout-minutes: 5\n"
+    ),
+    "a workflow-level env": _r80e_workflow("", "\njobs:\n", "\nenv:\n  X: y\n\njobs:\n"),
+    "a workflow-level defaults": _r80e_workflow(
+        "", "\njobs:\n", "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n"
+    ),
+    "a pull_request trigger with a branch filter": _r80e_workflow(
+        "", "  pull_request:\n", "  pull_request:\n    branches: [main]\n"
+    ),
+    "a pull_request trigger with a path filter": _r80e_workflow(
+        "", "  pull_request:\n", "  pull_request:\n    paths-ignore: ['infra/**']\n"
+    ),
+}
+
+
+class TestEachR80eProhibitionFailsOnASample:
+    @pytest.mark.parametrize("item", list(R80E))
+    def test_ac28_r80e_the_prohibition_fails_on_its_sample(self, tmp_path: Path, item: str) -> None:
+        assert R80E[item](tmp_path) != [], item
+
+    def test_ac28_r80e_control_the_same_judgements_pass_the_repository(self) -> None:
+        from .test_infra_package_ci_wiring import (
+            WORKFLOW,
+            blocking_problems,
+            job,
+            workflow_problems,
+        )
+
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert workflow_problems(text) == []
+        for name in ("package", "infra"):
+            assert blocking_problems(name, job(name, text)) == []
+        for path in ROOTS.values():
+            assert root_file_problems(path) == []
+            assert dynamic_block_problems(path) == []
+            assert ignore_changes_problems(path) == []
+        assert test_directory_problems(DEMO / "tests") == []

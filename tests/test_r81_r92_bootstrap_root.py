@@ -961,8 +961,9 @@ def provider_key(block: Block) -> str:
 
 def tag_problems(path: Path) -> list[str]:
     """R91: the tag ``project = <name_prefix>`` reaches every resource through
-    provider default tags. So: every provider configuration sets that default
-    tag and ignores none; every resource uses a provider configuration
+    provider default tags. So: every provider configuration's default tags
+    are exactly ``{project = name_prefix}`` (AC36 as ratified 2026-12-20) and
+    it ignores none; every resource uses a provider configuration
     this root declares; no resource replaces the tag's value or sets
     ``tags_all``; and the resources R91 names are declared. A resource may add
     tags of its own — R91 does not forbid that — as long as ``project`` is not
@@ -979,8 +980,8 @@ def tag_problems(path: Path) -> list[str]:
             problems.append(f"provider {key} has no default_tags")
         else:
             tags = ev.evaluate(defaults[0].attributes["tags"])
-            if not isinstance(tags, dict) or tags.get("project") != TAG_SENTINEL:
-                problems.append(f"provider {key} does not tag project = name_prefix")
+            if tags != {"project": TAG_SENTINEL}:
+                problems.append(f"provider {key} does not tag exactly project = name_prefix")
         if provider.children("ignore_tags") or "ignore_tags" in provider.attributes:
             problems.append(f"provider {key} ignores tags")
     if "aws" not in declared:
@@ -1080,6 +1081,12 @@ TAG_BREAKS: dict[str, tuple[Path, str, str, str]] = {
         "      Project = var.name_prefix\n",
         "",
     ),
+    "a-second-default-tag": (
+        DEMO,
+        "      project = var.name_prefix\n",
+        '      project = var.name_prefix\n      owner   = "x"\n',
+        "",
+    ),
     "resource-on-an-untagged-provider": (
         BOOTSTRAP,
         "",
@@ -1113,20 +1120,15 @@ class TestTagsReachEveryResourceR91:
     ) -> None:
         """The copies above fail for their change, not for being copies. A
         resource that adds a tag of its own or repeats the project tag with
-        the same value, and a provider with a second default tag, still carry
-        the cost tag: AC36 says the default tags *contain* it."""
+        the same value still carries the cost tag; R91 does not forbid it.
+        (A second *default* tag is a break since AC36 was ratified on
+        2026-12-20 as "exactly {project = …}".)"""
         assert tag_problems(tagged_copy(tmp_path / "plain", BOOTSTRAP, "", "")) == []
         extra = (
             'resource "aws_s3_bucket" "x" {\n  bucket = "x"\n  tags = {\n'
             '    Name    = "x"\n    project = var.name_prefix\n  }\n}\n'
         )
         assert tag_problems(tagged_copy(tmp_path / "extra", BOOTSTRAP, "", "", extra)) == []
-        second = (
-            DEMO,
-            "      project = var.name_prefix\n",
-            '      project = var.name_prefix\n      owner   = "x"\n',
-        )
-        assert tag_problems(tagged_copy(tmp_path / "second", *second)) == []
 
     @pytest.mark.parametrize("name", ["demo", "bootstrap"])
     def test_r91_the_resources_r91_names_are_the_taggable_ones_this_check_covers(

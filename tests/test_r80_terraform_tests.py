@@ -167,11 +167,12 @@ R80_A_READS = {
     "aws_cloudfront_distribution.enabled",
 }
 
-#: R80 (a) also lists "each behaviour's cache policy". Under a mocked provider
-#: these two attributes are null in every run (NULL_UNDER_A_MOCK), so a run
-#: cannot assert them; what the runs read instead is each lookup's name, and
-#: the premise itself. ``tests/test_r74_r80_demo_root.py`` checks which lookup
-#: each behaviour refers to. Flagged for the PM as S44.
+#: R80 (a) as amended 2026-12-20 (S44, option (a)): the runs do not assert a
+#: behaviour's cache or origin-request policy, which a mocked provider leaves
+#: null in every run (NULL_UNDER_A_MOCK); they assert each behaviour's
+#: response-headers policy and the names the lookups ask for, and pin the
+#: premise. The wiring is R80 (c)'s, in ``tests/test_r74_r80_demo_root.py``
+#: (``behaviour_policy_problems``).
 R80_A_NOT_ASSERTABLE_UNDER_A_MOCK = {
     "aws_cloudfront_distribution.default_cache_behavior.cache_policy_id",
     "aws_cloudfront_distribution.ordered_cache_behavior.cache_policy_id",
