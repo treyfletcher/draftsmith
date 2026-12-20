@@ -1,17 +1,21 @@
-"""Check the deployment archive against R72's seven rules, independently of the build.
+"""Check the deployment archive against R72's rules V0-V7, independently of the build.
 
 Usage::
 
     python hosting/verify_package.py dist/draftsmith-lambda.zip
 
 Exit status 0 when every rule holds; otherwise 1, with one line per violation,
-each beginning with the rule it breaks (``V1:`` … ``V7:``). Exit status 2 for
+each beginning with the rule it breaks (``V0:`` … ``V7:``). Exit status 2 for
 a usage error or an archive that cannot be opened.
 
 This script shares no code with ``build_package.py``. A verifier that reused
 the builder's file selection would agree with the builder's mistakes, so each
 rule is computed here from R72's wording and the working tree alone:
 
+* **V0** — every member name, directory entries included, is a canonical
+  relative POSIX path; no two members share a path; no member is a symbolic
+  link. Checked first; the other rules still run, and V7 extracts nothing V0
+  refused.
 * **V1** — the root holds ``lambda_handler.py`` and ``draftsmith/``.
 * **V2** — every working-tree file under ``draftsmith/``, other than the two
   omitted adapters and bytecode, is in the archive with identical bytes, and
@@ -31,7 +35,7 @@ rule is computed here from R72's wording and the working tree alone:
   — the function's own platform — so on any other interpreter V7 reports
   itself as failed rather than passing unchecked.
 
-V1 to V6 are pure functions over the archive's member list and bytes; V7 is
+V0 to V6 are pure functions over the archive's member list and bytes; V7 is
 the only rule that executes anything.
 """
 
@@ -41,6 +45,7 @@ import hashlib
 import json
 import os
 import platform
+import stat
 import subprocess
 import sys
 import tempfile
@@ -134,7 +139,82 @@ def expected_package_files(source_root: Path) -> dict[str, Path]:
     return expected
 
 
-# --- V1 to V6: pure checks -------------------------------------------------------
+def path_parts(name: str) -> tuple[str, ...]:
+    """A member name's components, as the later rules read them (``()`` for ``""``)."""
+    return PurePosixPath(name).parts
+
+
+# --- V0 to V6: pure checks -------------------------------------------------------
+
+
+def v0_name_reason(name: str) -> str | None:
+    """Why one member name is not a canonical relative POSIX path, or ``None``. Pure.
+
+    A name ending in one ``/`` is a directory entry; nothing else may end in
+    ``/``, and no component may be empty, ``.`` or ``..``.
+    """
+    if not name:
+        return "empty name"
+    if name.startswith("/"):
+        return "absolute path"
+    if "\\" in name:
+        return "backslash in name"
+    if "\0" in name:
+        return "NUL in name"
+    if ":" in name:
+        return "colon in name"
+    body = name[:-1] if name.endswith("/") else name
+    components = body.split("/")
+    if any(component == "" for component in components):
+        return "empty path component"
+    if any(component in {".", ".."} for component in components):
+        return "'.' or '..' path component"
+    return None
+
+
+def v0_entry_reason(name: str, external_attr: int, file_size: int) -> str | None:
+    """Why one member breaks V0 by itself, or ``None``. Pure.
+
+    Besides its name: a symbolic link fails, and so does a name ending ``/``
+    that the entry's Unix mode or size says is a file, or a name without
+    ``/`` whose mode says it is a directory.
+    """
+    reason = v0_name_reason(name)
+    if reason is not None:
+        return reason
+    mode = external_attr >> 16
+    if stat.S_ISLNK(mode):
+        return "symbolic link"
+    if name.endswith("/") and (stat.S_ISREG(mode) or file_size > 0):
+        return "a file named like a directory entry"
+    if not name.endswith("/") and stat.S_ISDIR(mode):
+        return "a directory entry without a trailing '/'"
+    return None
+
+
+def check_v0(infos: Iterable[zipfile.ZipInfo]) -> list[str]:
+    """Every member, directory entries included, is well formed, and no path repeats.
+
+    Names are judged as stored (``orig_filename``): ``zipfile`` cuts a name at
+    its first NUL when it reads the archive, so ``filename`` alone would hide
+    one. Repeats are counted on ``filename``, the name extraction would use.
+    """
+    problems = []
+    seen: dict[str, int] = {}
+    for info in infos:
+        stored = info.orig_filename
+        reason = v0_entry_reason(stored, info.external_attr, info.file_size)
+        if reason is not None:
+            problems.append(violation("V0", f"{reason}: {stored!r}"))
+        name = info.filename
+        key = name[:-1] if name.endswith("/") else name
+        seen[key] = seen.get(key, 0) + 1
+    problems += [
+        violation("V0", f"{count} members share the path {key!r}")
+        for key, count in sorted(seen.items())
+        if count > 1
+    ]
+    return problems
 
 
 def check_v1(names: Iterable[str]) -> list[str]:
@@ -151,7 +231,7 @@ def check_v1(names: Iterable[str]) -> list[str]:
 def check_v2(read: Callable[[str], bytes], names: Iterable[str], source_root: Path) -> list[str]:
     """The archive's ``draftsmith/`` is exactly the working tree's, byte for byte."""
     expected = expected_package_files(source_root)
-    present = {name for name in names if name.startswith(f"{PACKAGE_NAME}/")}
+    present = {name for name in names if path_parts(name)[:1] == (PACKAGE_NAME,)}
     problems = [
         violation("V2", f"missing {name}") for name in sorted(expected.keys() - present)
     ]
@@ -344,8 +424,9 @@ def static_violations(
     max_zip_bytes: int = MAX_ZIP_BYTES,
     max_unzipped_bytes: int = MAX_UNZIPPED_BYTES,
 ) -> list[str]:
-    """V1 to V6: everything that can be decided without running the archive."""
+    """V0 to V6: everything that can be decided without running the archive."""
     with zipfile.ZipFile(zip_path) as archive:
+        infos = archive.infolist()
         members = file_members(archive)
         names = [member.name for member in members]
 
@@ -357,6 +438,7 @@ def static_violations(
                 return handle.read(20)
 
         return [
+            *check_v0(infos),
             *check_v1(names),
             *check_v2(read, names, source_root),
             *check_v3(names),
@@ -516,6 +598,8 @@ def check_v7(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
     with tempfile.TemporaryDirectory(prefix="draftsmith-verify-") as scratch:
         root = str(Path(scratch).resolve() / "archive")
         with zipfile.ZipFile(zip_path) as archive:
+            if check_v0(archive.infolist()):
+                return [violation("V7", "refusing to extract an archive that breaks V0")]
             unsafe = safe_to_extract(archive.namelist())
             if unsafe:
                 return [violation("V7", f"refusing to extract unsafe member names: {unsafe[:5]}")]
@@ -542,7 +626,7 @@ def check_v7(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
 
 
 def verify(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
-    """All seven rules; an empty list means the archive is fit to deploy."""
+    """Every rule, V0 to V7; an empty list means the archive is fit to deploy."""
     return [*static_violations(zip_path, source_root), *check_v7(zip_path, source_root)]
 
 
@@ -562,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
         rules = sorted({line.split(":", 1)[0] for line in problems})
         print(f"verify_package: FAILED {', '.join(rules)} ({len(problems)} violations)")
         return 1
-    print("verify_package: V1-V7 hold")
+    print("verify_package: V0-V7 hold")
     return 0
 
 
