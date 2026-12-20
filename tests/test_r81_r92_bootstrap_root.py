@@ -595,6 +595,71 @@ class TestOriginAccessControlAndStateR81:
         assert statement["Action"] == "s3:*" and statement["Principal"] == "*"
 
 
+def role_problems(root: Any) -> list[str]:
+    """R81: the two roles are named for the prefix and each inline policy is
+    attached to its own role — a deploy policy on the execution role would
+    hand the function the pipeline's permissions, and the documents alone
+    (``test_r81_r84_policies.py``) would not show it."""
+    ev = evaluator(root, name_prefix="p-demo")
+    problems = []
+    for address, name in (
+        ("aws_iam_role.deploy", "p-demo-deploy"),
+        ("aws_iam_role.execution", "p-demo-exec"),
+        ("aws_iam_role_policy.deploy", "p-demo-deploy"),
+        ("aws_iam_role_policy.execution", "p-demo-exec"),
+    ):
+        if ev.evaluate(root.resource(address).attributes["name"]) != name:
+            problems.append(f"{address} is not named {name}")
+    for policy, role in (
+        ("aws_iam_role_policy.deploy", "aws_iam_role.deploy"),
+        ("aws_iam_role_policy.execution", "aws_iam_role.execution"),
+    ):
+        attached = ev.evaluate(root.resource(policy).attributes["role"])
+        if attached != Ref(f"{role}.id"):
+            problems.append(f"{policy} is attached to {attached}, not {role}")
+    return problems
+
+
+ROLE_BREAKS = {
+    "deploy-policy-on-the-execution-role": (
+        "  role   = aws_iam_role.deploy.id\n",
+        "  role   = aws_iam_role.execution.id\n",
+    ),
+    "execution-policy-on-the-deploy-role": (
+        "  role = aws_iam_role.execution.id\n",
+        "  role = aws_iam_role.deploy.id\n",
+    ),
+    "deploy-role-not-named-for-the-prefix": (
+        '  name                 = "${var.name_prefix}-deploy"\n',
+        '  name                 = "deploy"\n',
+    ),
+    "execution-role-named-as-the-deploy-role": (
+        '  name        = "${var.name_prefix}-exec"\n',
+        '  name        = "${var.name_prefix}-deploy"\n',
+    ),
+}
+
+
+class TestRolesR81:
+    def test_r81_each_role_is_named_for_the_prefix_and_carries_its_own_policy(
+        self, root: Any
+    ) -> None:
+        assert role_problems(root) == []
+
+    @pytest.mark.parametrize("case", list(ROLE_BREAKS))
+    def test_r81_the_same_check_sees_a_swapped_or_renamed_role(
+        self, tmp_path: Path, case: str
+    ) -> None:
+        old, new = ROLE_BREAKS[case]
+        copy = tmp_path / "bootstrap"
+        shutil.copytree(BOOTSTRAP, copy, ignore=shutil.ignore_patterns(".terraform*"))
+        iam = copy / "iam.tf"
+        text = iam.read_text(encoding="utf-8")
+        assert text.count(old) == 1, old
+        iam.write_text(text.replace(old, new), encoding="utf-8")
+        assert role_problems(read_root(copy)) != []
+
+
 # --- R85, R91: budget and tag (AC36) --------------------------------------------------------------
 
 
@@ -755,6 +820,224 @@ class TestDefaultTagsR91:
             for provider in providers:
                 tags = ev.evaluate(provider.child("default_tags").attributes["tags"])
                 assert tags == {"project": prefix}, path.name
+
+
+#: R91's own list of what carries the tag, as the addresses that declare it.
+R91_NAMED = {
+    "demo": {
+        "aws_lambda_function.demo",
+        "aws_dynamodb_table.sessions",
+        "aws_cloudwatch_log_group.function",
+        "aws_cloudfront_distribution.demo",
+    },
+    "bootstrap": {
+        "aws_iam_role.deploy",
+        "aws_iam_role.execution",
+        "aws_s3_bucket.state",
+        "aws_acm_certificate.demo",
+        "aws_budgets_budget.demo",
+    },
+}
+TAG_SENTINEL = "sentinel-prefix"
+
+
+def tag_variables(path: Path) -> dict[str, Any]:
+    """Enough variables to evaluate either root, with a ``name_prefix`` no file contains."""
+    if path.name == "demo":
+        required: dict[str, Any] = {
+            "package_path": "p.zip",
+            "execution_role_arn": "arn:aws:iam::123456789012:role/x",
+            "origin_access_control_id": "E2",
+        }
+    else:
+        required = dict(REQUIRED)
+    return {**required, "name_prefix": TAG_SENTINEL}
+
+
+def provider_key(block: Block) -> str:
+    if "alias" not in block.attributes:
+        return "aws"
+    return f"aws.{evaluate(block.attributes['alias'])}"
+
+
+def tag_problems(path: Path) -> list[str]:
+    """R91: the tag ``project = <name_prefix>`` reaches every resource through
+    provider default tags. So: every provider configuration sets that default
+    tag and ignores none; every resource uses a provider configuration
+    this root declares; no resource replaces the tag's value or sets
+    ``tags_all``; and the resources R91 names are declared. A resource may add
+    tags of its own — R91 does not forbid that — as long as ``project`` is not
+    among them with another value."""
+    root = read_root(path)
+    ev = root_evaluator(root, tag_variables(path))
+    problems = []
+    declared = set()
+    for provider in root.of_kind("provider"):
+        key = provider_key(provider)
+        declared.add(key)
+        defaults = provider.children("default_tags")
+        if len(defaults) != 1 or "tags" not in defaults[0].attributes:
+            problems.append(f"provider {key} has no default_tags")
+        else:
+            tags = ev.evaluate(defaults[0].attributes["tags"])
+            if not isinstance(tags, dict) or tags.get("project") != TAG_SENTINEL:
+                problems.append(f"provider {key} does not tag project = name_prefix")
+        if provider.children("ignore_tags") or "ignore_tags" in provider.attributes:
+            problems.append(f"provider {key} ignores tags")
+    if "aws" not in declared:
+        problems.append("no default provider configuration")
+    for address, block in sorted(root.resources.items()):
+        used = "aws"
+        if "provider" in block.attributes:
+            reference = ev.evaluate(block.attributes["provider"])
+            used = reference.path if isinstance(reference, Ref) else repr(reference)
+        if used not in declared:
+            problems.append(f"{address} uses {used}, which this root does not configure")
+        if "tags_all" in block.attributes:
+            problems.append(f"{address} sets tags_all")
+        if "tags" in block.attributes:
+            tags = ev.evaluate(block.attributes["tags"])
+            if not isinstance(tags, dict):
+                problems.append(f"{address} sets tags this check cannot follow")
+            elif tags.get("project", TAG_SENTINEL) != TAG_SENTINEL:
+                problems.append(f"{address} replaces the project tag")
+    missing = R91_NAMED[path.name] - set(root.resources)
+    problems.extend(f"{address}, which R91 names, is not declared" for address in sorted(missing))
+    return problems
+
+
+def tagged_copy(tmp_path: Path, source: Path, old: str, new: str, extra: str = "") -> Path:
+    """A copy of a root, under the root's own name, with one change."""
+    copy = tmp_path / source.name
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns(".terraform*", "tests"))
+    if old:
+        texts = {path: path.read_text(encoding="utf-8") for path in sorted(copy.glob("*.tf"))}
+        holders = [path for path, text in texts.items() if old in text]
+        assert len(holders) == 1, f"{old!r} is in {len(holders)} files"
+        holders[0].write_text(texts[holders[0]].replace(old, new, 1), encoding="utf-8")
+    if extra:
+        (copy / "extra.tf").write_text(extra, encoding="utf-8")
+    return copy
+
+
+US_EAST_1_PROVIDER = (
+    'provider "aws" {\n  alias  = "us_east_1"\n  region = "us-east-1"\n\n'
+    "  default_tags {\n    tags = {\n      project = var.name_prefix\n    }\n  }\n}\n"
+)
+DEMO_PROVIDER_TAGS = "  default_tags {\n    tags = {\n      project = var.name_prefix\n    }\n  }\n"
+
+# (root, text to replace, replacement, file to add) -> each loses or changes the tag somewhere
+TAG_BREAKS: dict[str, tuple[Path, str, str, str]] = {
+    "resource-replaces-the-tag": (
+        BOOTSTRAP,
+        "",
+        "",
+        'resource "aws_s3_bucket" "x" {\n  bucket = "x"\n'
+        '  tags = {\n    project = "other"\n  }\n}\n',
+    ),
+    "state-bucket-replaces-the-tag": (
+        BOOTSTRAP,
+        "  force_destroy = false\n",
+        '  force_destroy = false\n  tags = {\n    project = "shared"\n  }\n',
+        "",
+    ),
+    "resource-sets-tags-all": (
+        DEMO,
+        '  name              = "/aws/lambda/${var.name_prefix}"\n',
+        '  name              = "/aws/lambda/${var.name_prefix}"\n  tags_all = {}\n',
+        "",
+    ),
+    "resource-tags-not-a-literal-map": (
+        DEMO,
+        '  name              = "/aws/lambda/${var.name_prefix}"\n',
+        '  name              = "/aws/lambda/${var.name_prefix}"\n'
+        "  tags = aws_dynamodb_table.sessions.tags_all\n",
+        "",
+    ),
+    "provider-ignores-the-tag": (
+        BOOTSTRAP,
+        "",
+        "",
+        'provider "aws" {\n  alias = "x"\n\n  default_tags {\n    tags = {\n'
+        "      project = var.name_prefix\n    }\n  }\n\n"
+        '  ignore_tags {\n    keys = ["project"]\n  }\n}\n',
+    ),
+    "aliased-provider-loses-its-default-tags": (
+        BOOTSTRAP,
+        US_EAST_1_PROVIDER,
+        'provider "aws" {\n  alias  = "us_east_1"\n  region = "us-east-1"\n}\n',
+        "",
+    ),
+    "demo-provider-loses-its-default-tags": (DEMO, DEMO_PROVIDER_TAGS, "", ""),
+    "default-tag-is-a-literal": (
+        DEMO,
+        "      project = var.name_prefix\n",
+        '      project = "draftsmith-demo"\n',
+        "",
+    ),
+    "default-tag-under-another-key": (
+        DEMO,
+        "      project = var.name_prefix\n",
+        "      Project = var.name_prefix\n",
+        "",
+    ),
+    "resource-on-an-untagged-provider": (
+        BOOTSTRAP,
+        "",
+        "",
+        'provider "aws" {\n  alias  = "bare"\n  region = "us-east-1"\n}\n\n'
+        'resource "aws_s3_bucket" "x" {\n  provider = aws.bare\n  bucket   = "x"\n}\n',
+    ),
+    "resource-on-an-undeclared-provider": (
+        BOOTSTRAP,
+        "  provider = aws.us_east_1\n\n  domain_name ",
+        "  provider = aws.elsewhere\n\n  domain_name ",
+        "",
+    ),
+}
+
+
+class TestTagsReachEveryResourceR91:
+    @pytest.mark.parametrize("path", [DEMO, BOOTSTRAP], ids=["demo", "bootstrap"])
+    def test_r91_the_default_tag_reaches_every_resource_of_the_root(self, path: Path) -> None:
+        assert tag_problems(path) == []
+
+    @pytest.mark.parametrize("case", list(TAG_BREAKS))
+    def test_r91_the_same_check_sees_a_resource_or_provider_that_loses_the_tag(
+        self, tmp_path: Path, case: str
+    ) -> None:
+        source, old, new, extra = TAG_BREAKS[case]
+        assert tag_problems(tagged_copy(tmp_path, source, old, new, extra)) != [], case
+
+    def test_r91_control_an_unchanged_copy_and_a_resource_with_other_tags_pass(
+        self, tmp_path: Path
+    ) -> None:
+        """The copies above fail for their change, not for being copies. A
+        resource that adds a tag of its own or repeats the project tag with
+        the same value, and a provider with a second default tag, still carry
+        the cost tag: AC36 says the default tags *contain* it."""
+        assert tag_problems(tagged_copy(tmp_path / "plain", BOOTSTRAP, "", "")) == []
+        extra = (
+            'resource "aws_s3_bucket" "x" {\n  bucket = "x"\n  tags = {\n'
+            '    Name    = "x"\n    project = var.name_prefix\n  }\n}\n'
+        )
+        assert tag_problems(tagged_copy(tmp_path / "extra", BOOTSTRAP, "", "", extra)) == []
+        second = (
+            DEMO,
+            "      project = var.name_prefix\n",
+            '      project = var.name_prefix\n      owner   = "x"\n',
+        )
+        assert tag_problems(tagged_copy(tmp_path / "second", *second)) == []
+
+    @pytest.mark.parametrize("name", ["demo", "bootstrap"])
+    def test_r91_the_resources_r91_names_are_the_taggable_ones_this_check_covers(
+        self, name: str
+    ) -> None:
+        """R91 lists nine; a root that stopped declaring one would otherwise
+        leave the list checking nothing."""
+        root = read_root(DEMO if name == "demo" else BOOTSTRAP)
+        assert R91_NAMED[name] <= set(root.resources)
+        assert sum(len(v) for v in R91_NAMED.values()) == 9
 
 
 # --- R81: ignored files and provider locks --------------------------------------------------------
