@@ -828,6 +828,72 @@ class TestNoCommittedBudgetValuesAC36:
         assert budget_value_problems({}, amount) != []
 
 
+# --- Security considerations, "Secrets. There are none" -------------------------------------------
+
+EXAMPLE_ACCOUNT = "123456789012"  # the documentation account id the test files use
+IDENTITY_PATTERNS = {
+    "an AWS access key id": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    "a private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "an e-mail address": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}"),
+    # twelve digits standing alone — not inside a hash, nor the last group of a UUID
+    "an AWS account id": re.compile(r"(?<![0-9A-Za-z])(?<![0-9a-f]{4}-)[0-9]{12}(?![0-9A-Za-z])"),
+}
+
+
+def identity_problems(files: dict[str, str]) -> list[str]:
+    """Nothing committed under ``infra/``, ``hosting/`` or ``.github/`` is a
+    credential or identifies the owner's account or mailbox: the account id
+    comes from the caller's identity at apply time and the address is an
+    uncommitted input (R81, R85)."""
+    problems = []
+    for name, text in sorted(files.items()):
+        for label, pattern in IDENTITY_PATTERNS.items():
+            for match in pattern.finditer(text):
+                if match.group(0) == EXAMPLE_ACCOUNT:
+                    continue
+                line = text[: match.start()].count("\n") + 1
+                problems.append(f"{name}:{line} holds {label}")
+    return problems
+
+
+class TestNothingCommittedIsACredentialOrAnIdentity:
+    def test_secrets_no_key_account_or_address_under_infra_hosting_or_the_workflows(self) -> None:
+        files = tracked_infra_and_ci_text()
+        assert len(files) >= 25, "the scan reads the roots, the scripts and the workflow"
+        assert {
+            "infra/bootstrap/iam.tf",
+            "hosting/requirements.lock",
+            ".github/workflows/ci.yml",
+        } <= (set(files))
+        assert identity_problems(files) == []
+
+    @pytest.mark.parametrize(
+        ("text", "label"),
+        [
+            ('access_key = "AKIAIOSFODNN7EXAMPLE"\n', "an AWS access key id"),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----\n", "a private key"),
+            ("-----BEGIN PRIVATE KEY-----\n", "a private key"),
+            ('subscriber_email_addresses = ["someone@example.org"]\n', "an e-mail address"),
+            ('account_id = "210987654321"\n', "an AWS account id"),
+            ("arn:aws:iam::210987654321:role/x\n", "an AWS account id"),
+            ('bucket = "draftsmith-demo-tfstate-210987654321"\n', "an AWS account id"),
+        ],
+    )
+    def test_secrets_the_same_scan_sees_one(self, text: str, label: str) -> None:
+        problems = identity_problems({"infra/bootstrap/extra.tf": text})
+        assert problems == [f"infra/bootstrap/extra.tf:1 holds {label}"]
+
+    def test_secrets_the_scan_does_not_mistake_a_hash_or_an_action_pin_for_one(self) -> None:
+        harmless = (
+            "    --hash=sha256:123456789012ab" + "0" * 50 + "\n"
+            '    "zh:116da9e475b3ea531f3bece1554acd8cd0ef3818df67101306be80873d835d7e",\n'
+            "      - uses: actions/checkout@v4\n"
+            "arn:aws:iam::123456789012:role/draftsmith-demo-exec\n"
+            "arn:aws:acm:us-east-1:123456789012:certificate/0bd1f2c3-1111-2222-3333-444455556666\n"
+        )
+        assert identity_problems({"x": harmless}) == []
+
+
 # --- R91: default tags in both roots --------------------------------------------------------------
 
 
