@@ -248,14 +248,28 @@ def check_v2(read: Callable[[str], bytes], names: Iterable[str], source_root: Pa
 
 
 def check_v3(names: Iterable[str]) -> list[str]:
-    """No provider adapter, compiled or not, and no Anthropic SDK."""
+    """No provider adapter in any form, and no Anthropic SDK (BUG-13).
+
+    An adapter is present when a member — file or directory entry — lies
+    under ``draftsmith/adapters/`` and its third path component, up to its
+    first ``.``, is ``bedrock`` or ``anthropic``: ``bedrock.py``, compiled
+    ``bedrock.cpython-312-….so``, a ``bedrock/`` package and anything in it.
+    Its bytecode in ``draftsmith/adapters/__pycache__/`` is the same module
+    compiled, and is named too, as it was before that rule was written.
+    """
+    adapters = {"bedrock", "anthropic"}
     problems = []
     for name in sorted(names):
-        path = PurePosixPath(name)
-        stem = path.name.split(".", 1)[0]
-        if path.parts[:2] == (PACKAGE_NAME, "adapters") and stem in {"bedrock", "anthropic"}:
+        parts = path_parts(name)
+        in_adapters = parts[:2] == (PACKAGE_NAME, "adapters")
+        if (in_adapters and len(parts) > 2 and parts[2].split(".", 1)[0] in adapters) or (
+            in_adapters
+            and parts[2:3] == ("__pycache__",)
+            and len(parts) > 3
+            and parts[3].split(".", 1)[0] in adapters
+        ):
             problems.append(violation("V3", f"omitted adapter present: {name}"))
-        top = path.parts[0]
+        top = parts[0] if parts else ""
         if top in {"anthropic", "anthropic.py"} or (
             top.startswith("anthropic-") and top.endswith(".dist-info")
         ):
@@ -429,6 +443,9 @@ def static_violations(
         infos = archive.infolist()
         members = file_members(archive)
         names = [member.name for member in members]
+        # V3 and V4 judge directory entries too: an adapter package or a
+        # forbidden tree can be present as nothing but a directory entry.
+        every_name = [info.filename for info in infos]
 
         def read(name: str) -> bytes:
             return archive.read(name)
@@ -441,7 +458,7 @@ def static_violations(
             *check_v0(infos),
             *check_v1(names),
             *check_v2(read, names, source_root),
-            *check_v3(names),
+            *check_v3(every_name),
             *check_v4(read, names),
             *check_v5(
                 zip_path.stat().st_size,
