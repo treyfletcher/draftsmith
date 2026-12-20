@@ -448,12 +448,10 @@ class TestLegitimateClosureContentPasses:
 
 
 class TestVerifierHoles:
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-13: V3 matches the adapter by file stem only, so an adapter *package* "
-        "draftsmith/adapters/bedrock/ (which `import draftsmith.adapters.bedrock` loads) is "
-        "not named by V3",
-    )
+    """BUG-13, BUG-14 and BUG-15, fixed in ``5bf9256``, ``d395ffd`` and
+    ``68f6f4a``. Each was a strict expected failure until then; the bodies
+    are unchanged but for BUG-15's, which now also requires V0 (S45)."""
+
     @pytest.mark.parametrize(
         "name",
         ["draftsmith/adapters/bedrock/__init__.py", "draftsmith/adapters/anthropic/client.py"],
@@ -465,12 +463,6 @@ class TestVerifierHoles:
         assert verifier.check_v3(["draftsmith/adapters/bedrock.py"]) != []
         assert verifier.check_v3(["draftsmith/adapters/bedrockish.py"]) == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-14: V6 exempts any shared object whose file name starts with 'lib' from "
-        "the tag check, so an extension module lib*.cpython-311-x86_64-linux-gnu.so built "
-        "for another CPython passes",
-    )
     @pytest.mark.parametrize(
         "name",
         [
@@ -493,13 +485,6 @@ class TestVerifierHoles:
         assert verifier.v6_reason("pkg/libfast.so.1", ELF_X86_64) is None
         assert verifier.v6_reason("pkg/libfast.cpython-312-x86_64-linux-gnu.so", ELF_X86_64) is None
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-15: V2 picks the archive's package files with "
-        "name.startswith('draftsmith/'), so a member spelled './draftsmith/...' - which "
-        "zipfile, unzip and V7's own extractall all write into draftsmith/ - is neither "
-        "compared with the working tree nor reported as an extra file",
-    )
     @pytest.mark.parametrize(
         "name",
         ["./draftsmith/extra.py", "./draftsmith/__init__.py", "./draftsmith/web/static/index.html"],
@@ -510,7 +495,10 @@ class TestVerifierHoles:
     ) -> None:
         members = compliant_members(source)
         members[name] = b"REPLACED = True\n"
-        assert "V2" in rules(violations(verifier, tmp_path, source, members))
+        found = violations(verifier, tmp_path, source, members)
+        assert {"V0", "V2"} <= rules(found), found
+        assert f"V0: '.' or '..' path component: {name!r}" in found
+        assert f"V2: not in the working tree: {name}" in found
 
     def test_bug15_control_the_plain_spelling_is_seen_and_the_dotted_one_lands_in_the_package(
         self, verifier: ModuleType, tmp_path: Path, source: Path
@@ -527,7 +515,7 @@ class TestVerifierHoles:
         members = compliant_members(source)
         members["./draftsmith/__init__.py"] = b"REPLACED = True\n"
         archive = write_zip(tmp_path / "dotted.zip", members)
-        assert verifier.safe_to_extract(members) == [], "V7 does not refuse the name either"
+        assert verifier.safe_to_extract(members) == [], "the old name check alone let it by"
         with zipfile.ZipFile(archive) as opened:
             opened.extractall(tmp_path / "extracted")
         extracted = (tmp_path / "extracted" / "draftsmith" / "__init__.py").read_bytes()
