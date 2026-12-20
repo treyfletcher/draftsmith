@@ -575,9 +575,18 @@ def font_digests(source_root: Path) -> dict[str, str]:
     }
 
 
+#: What the subprocess's report must contain. Missing evidence is a failure,
+#: not a pass: a check that passes on silence is no check (R72, 2026-12-20).
+V7_REPORT_KEYS: Final = ("sys_path", "loaded_from", "page", "fonts", "create", "bedrock")
+
+
 def judge_v7(report: Mapping[str, Any], root: str, expected_fonts: Mapping[str, str]) -> list[str]:
     """V7's verdict on the subprocess's report. Pure."""
-    problems = []
+    problems = [
+        violation("V7", f"the report lacks {key!r}")
+        for key in V7_REPORT_KEYS
+        if key not in report
+    ]
     for entry in report.get("sys_path", []):
         if "site-packages" in entry or "dist-packages" in entry:
             problems.append(violation("V7", f"import path is not the archive alone: {entry}"))
