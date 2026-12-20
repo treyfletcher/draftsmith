@@ -135,6 +135,8 @@ def render_text(text: str, values: Mapping[str, Any]) -> str:
     """Substitute every placeholder with a JSON value, as R81 says."""
     if "%{" in text:
         raise AssertionError("a template directive: R81 allows none")
+    if "$${" in text:
+        raise AssertionError("an escaped ${: not a placeholder, and R81's rule has no case for it")
 
     def substitute(match: re.Match[str]) -> str:
         name = match.group(1)

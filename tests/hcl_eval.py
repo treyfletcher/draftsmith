@@ -385,9 +385,15 @@ def _hcl_unescape(text: str) -> str:
 
 
 def render_template_text(text: str, variables: Mapping[str, Any]) -> str:
-    """Terraform's ``templatefile`` for templates whose only syntax is ``${name}``."""
+    """Terraform's ``templatefile`` for templates whose only syntax is ``${name}``.
+
+    An escaped ``$${`` (Terraform's literal ``${``) is refused rather than
+    rendered: the substitution below would read the ``${name}`` inside it as
+    a placeholder and give ``$value`` where Terraform gives ``${name}``."""
     if "%{" in text:
         raise Unsupported("template directives")
+    if "$${" in text:
+        raise Unsupported("an escaped template sequence")
 
     def substitute(match: re.Match[str]) -> str:
         name = match.group(1)
@@ -395,10 +401,10 @@ def render_template_text(text: str, variables: Mapping[str, Any]) -> str:
             raise HclError(f"template variable {name} is not set")
         return _tostring(variables[name])
 
-    rendered = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", substitute, text)
-    if "${" in rendered.replace("$${", ""):
+    pattern = r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"
+    if "${" in re.sub(pattern, "", text):
         raise Unsupported("template interpolation that is not a bare name")
-    return rendered
+    return re.sub(pattern, substitute, text)
 
 
 class Evaluator:

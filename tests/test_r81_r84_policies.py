@@ -615,3 +615,238 @@ class TestForbiddenReason:
     )
     def test_r83_the_forbidden_list_reads_as_written(self, action: str, forbidden: bool) -> None:
         assert (forbidden_reason(action) is not None) is forbidden
+
+
+# --- The judgements' other branches, and the reason each named violation is rejected for ------
+#
+# "Rejected" above means "some problem was reported". For the violations AC29
+# and AC34 name, the problem must be the one the criterion is about — a
+# document rejected for an unrelated slip in the sample would prove nothing.
+
+NAMED_REASONS = {
+    # AC29
+    "iam-create-role": "iam:CreateRole is forbidden (an iam action other than",
+    "dynamodb-scan": "dynamodb:Scan is forbidden",
+    "bedrock-invoke": "bedrock:InvokeModel is forbidden (the bedrock service)",
+    "star-resource-on-lambda": "lambda:UpdateFunctionCode on * is outside its R83 scope",
+    # AC34
+    "untagged-update-on-star": "a distribution action without the resource-tag condition",
+    "pinned-keeps-create": "cloudfront:CreateDistribution is not in R83's list for this stage",
+    "route53-change-records": "route53:ChangeResourceRecordSets is forbidden (the route53 service)",
+    # the task's own examples
+    "lambda-star-action": "lambda:* is forbidden (a wildcard action)",
+    "distribution-tag-dropped": "a distribution action without the resource-tag condition",
+    "pinned-wildcard-distribution": "a wildcard distribution after pinning",
+}
+
+MORE_VIOLATIONS = {
+    "old-policy-version": (
+        "pinned",
+        lambda d, c: d.__setitem__("Version", "2008-10-17"),
+        "Version is not 2012-10-17",
+    ),
+    "extra-top-level-key": (
+        "pinned",
+        lambda d, c: d.__setitem__("Id", "x"),
+        "top-level keys",
+    ),
+    "duplicate-sid": (
+        "pinned",
+        add_statement("CallerIdentity", "sts:GetCallerIdentity", "*"),
+        "duplicate Sid",
+    ),
+    "principal-in-an-identity-policy": (
+        "pinned",
+        edit("CallerIdentity", Principal="*"),
+        "an identity policy names a Principal",
+    ),
+    "not-resource": (
+        "pinned",
+        edit("DemoFunction", Resource=None, NotResource="arn:aws:lambda:*:*:function:other"),
+        "NotResource",
+    ),
+    "condition-where-none-belongs": (
+        "pinned",
+        edit("DemoFunction", Condition={"StringEquals": {"aws:RequestedRegion": "us-east-1"}}),
+        "an unexpected condition",
+    ),
+    "resource-tag-by-string-like": (
+        "pinned",
+        edit(
+            "TaggedDemoDistribution",
+            Condition={"StringLike": {"aws:ResourceTag/project": "draftsmith-*"}},
+        ),
+        "StringLike outside the state-prefix listing",
+    ),
+    "resource-tag-negated": (
+        "first-application",
+        edit(
+            "TaggedDemoDistribution",
+            Condition={"StringNotEquals": {"aws:ResourceTag/project": "draftsmith-demo"}},
+        ),
+        "condition operator StringNotEquals",
+    ),
+    "resource-tag-if-exists": (
+        "first-application",
+        edit(
+            "TaggedDemoDistribution",
+            Condition={"StringEqualsIfExists": {"aws:ResourceTag/project": "draftsmith-demo"}},
+        ),
+        "condition operator StringEqualsIfExists",
+    ),
+    "resource-tag-for-another-project": (
+        "first-application",
+        edit(
+            "TaggedDemoDistribution",
+            Condition={"StringEquals": {"aws:ResourceTag/project": "payroll"}},
+        ),
+        "a distribution action without the resource-tag condition",
+    ),
+    "resource-tag-plus-a-second-key": (
+        "first-application",
+        edit(
+            "TaggedDemoDistribution",
+            Condition={
+                "StringEquals": {"aws:ResourceTag/project": "draftsmith-demo"},
+                "Null": {"aws:ResourceTag/project": "true"},
+            },
+        ),
+        "a distribution action without the resource-tag condition",
+    ),
+    "passrole-to-another-service": (
+        "pinned",
+        edit(
+            "ExecutionRolePassToLambda",
+            Condition={"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}},
+        ),
+        "PassRole not conditioned on lambda.amazonaws.com",
+    ),
+    "list-bucket-any-prefix-pattern": (
+        "pinned",
+        edit("StateBucketListDemoPrefix", Condition={"StringLike": {"s3:prefix": ["*"]}}),
+        "ListBucket not confined to the demo/ prefix",
+    ),
+    "state-objects-in-another-bucket": (
+        "pinned",
+        edit("StateObjectsUnderDemo", Resource="arn:aws:s3:::other-bucket/demo/*"),
+        "is outside its R83 scope",
+    ),
+    "empty-action": ("pinned", edit("CallerIdentity", Action=[]), "no Action or no Resource"),
+    "mixed-scopes-in-one-statement": (
+        "pinned",
+        edit("DescribeLogGroups", Action=["logs:DescribeLogGroups", "iam:GetRole"]),
+        "actions with different scopes share one statement",
+    ),
+}
+
+
+class TestRejectedForTheNamedReason:
+    @pytest.mark.parametrize("name", sorted(NAMED_REASONS))
+    def test_ac29_ac34_each_named_violation_is_rejected_for_its_own_reason(self, name: str) -> None:
+        stage, change = VIOLATIONS[name]
+        document, context = mutated(stage, change)
+        problems = deploy_policy_problems(document, context)
+        assert any(NAMED_REASONS[name] in problem for problem in problems), problems
+
+    @pytest.mark.parametrize("name", sorted(MORE_VIOLATIONS))
+    def test_r83_r92_more_violations_each_rejected_for_its_reason(self, name: str) -> None:
+        stage, change, reason = MORE_VIOLATIONS[name]
+        document, context = mutated(stage, change)
+        problems = deploy_policy_problems(document, context)
+        assert any(reason in problem for problem in problems), problems
+
+    def test_r82_a_second_statement_in_the_trust_policy_is_rejected(self) -> None:
+        document = copy.deepcopy(render_trust(Context()))
+        second = copy.deepcopy(document["Statement"][0])
+        second["Sid"] = "Second"
+        document["Statement"].append(second)
+        assert "2 statements, not one" in trust_policy_problems(document, Context(), SUBJECTS)
+
+    def test_r82_string_like_is_seen_wherever_it_sits(self) -> None:
+        """AC29 names a ``StringLike`` subject with a wildcard; it is rejected
+        as ``StringLike`` and, separately, as a wildcard subject under
+        ``StringEquals`` — two rules, each shown alone."""
+        like = trust_violation(TRUST_VIOLATIONS["string-like-wildcard-subject"])
+        assert "StringLike appears" in trust_policy_problems(like, Context(), SUBJECTS)
+        wild = trust_violation(TRUST_VIOLATIONS["wildcard-subject"])
+        problems = trust_policy_problems(wild, Context(), SUBJECTS)
+        assert "StringLike appears" not in problems
+        assert any("is not an exact repo: subject" in problem for problem in problems)
+        nested = copy.deepcopy(render_trust(Context()))
+        nested["Statement"][0]["Condition"]["ForAnyValue:StringLike"] = {SUB: "repo:owner/*"}
+        assert "StringLike appears" in trust_policy_problems(nested, Context(), SUBJECTS)
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            (
+                lambda d: d["Statement"][0].__setitem__("Condition", {"Bool": {"x": "true"}}),
+                "unexpected Condition or Principal",
+            ),
+            (
+                lambda d: d["Statement"][0].__setitem__("Principal", "*"),
+                "unexpected Condition or Principal",
+            ),
+            (lambda d: d["Statement"][0].__setitem__("Effect", "Deny"), "Effect is not Allow"),
+        ],
+        ids=["condition", "principal", "deny"],
+    )
+    def test_r84_the_execution_judgement_sees_more_than_actions(
+        self, change: Any, reason: str
+    ) -> None:
+        document = copy.deepcopy(render_execution(Context()))
+        change(document)
+        problems = execution_policy_problems(document, Context())
+        assert any(reason in problem for problem in problems), problems
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            (lambda d: d["Statement"].append(dict(d["Statement"][0], Sid="B")), "one statement"),
+            (
+                lambda d: d["Statement"][0].__setitem__("Action", "sts:AssumeRoleWithWebIdentity"),
+                "Action is",
+            ),
+            (
+                lambda d: d["Statement"][0].__setitem__(
+                    "Condition", {"StringEquals": {"aws:SourceAccount": "123456789012"}}
+                ),
+                "a condition on the Lambda trust",
+            ),
+            (lambda d: d["Statement"][0].__setitem__("Principal", {"AWS": "*"}), "Principal is"),
+        ],
+        ids=["second-statement", "other-action", "condition", "any-principal"],
+    )
+    def test_r84_the_execution_trust_judgement_has_teeth(self, change: Any, reason: str) -> None:
+        document = copy.deepcopy(iam_tf_documents(Context())["execution_trust"])
+        change(document)
+        problems = execution_trust_problems(document)
+        assert any(reason in problem for problem in problems), problems
+
+
+class TestRenderingRefusesWhatR81DoesNotDescribe:
+    def test_r81_a_directive_or_an_escape_is_not_rendered(self) -> None:
+        for text in ('{"a": "%{ if x }y%{ endif }"}', '{"a": "$${name_prefix}"}'):
+            with pytest.raises(AssertionError):
+                render_text(text, Context().deploy_values())
+
+    def test_r81_a_placeholder_with_no_value_is_an_error_not_an_empty_string(self) -> None:
+        with pytest.raises(KeyError):
+            render_text('{"a": "${nobody_supplies_this}"}', Context().deploy_values())
+
+    def test_r81_the_array_placeholder_takes_an_array_and_nothing_else(self) -> None:
+        with pytest.raises(TypeError):
+            render_text('{"a": ${github_oidc_subjects}}', {"github_oidc_subjects": "repo:a/b"})
+        rendered = render_text('{"a": ${github_oidc_subjects}}', {"github_oidc_subjects": ["x"]})
+        assert json.loads(rendered) == {"a": ["x"]}
+
+    @pytest.mark.parametrize("template", TEMPLATES, ids=lambda path: path.name)
+    def test_r81_no_template_holds_an_escaped_placeholder(self, template: Any) -> None:
+        assert "$${" not in template.read_text(encoding="utf-8")
+
+    def test_r81_every_statement_of_the_deploy_template_has_a_sid(self) -> None:
+        """``iam.tf`` filters on ``statement.Sid``; a statement without one
+        could not be dropped by R81's rule, and Terraform would fail on it."""
+        raw = json.loads(render_text(DEPLOY_TEMPLATE.read_text(), Context().deploy_values()))
+        assert all(isinstance(s.get("Sid"), str) and s["Sid"] for s in raw["Statement"])
+        assert len(raw["Statement"]) == 14
