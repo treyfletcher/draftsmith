@@ -260,6 +260,95 @@ class TestNothingForbiddenIsPresent:
         assert len({rule.id for rule in ABSENCES}) == len(ABSENCES)
 
 
+# --- R79, R92: nothing tells Terraform to leave a pinned value alone ------------------------------
+
+
+def ignore_changes_problems(path: Path) -> list[str]:
+    """``lifecycle { ignore_changes = [...] }`` makes Terraform keep whatever
+    a resource already has. On the function it would leave the old reserved
+    concurrency in place when the kill switch is thrown (R79); on the deploy
+    role's policy it would leave the unpinned document in place at the second
+    application (R92). A fresh apply — which is all a ``terraform test`` run
+    is — cannot show either. One use is required and pinned elsewhere: the
+    distribution ignores ``web_acl_id`` and nothing else (R78)."""
+    problems = []
+    for address, found in sorted(read_root(path).resources.items()):
+        for lifecycle in found.children("lifecycle"):
+            if "ignore_changes" not in lifecycle.attributes:
+                continue
+            names = [
+                str(tree.children[0])
+                for tree in lifecycle.attributes["ignore_changes"].iter_subtrees()
+                if tree.data in {"identifier", "keyword"}
+            ]
+            if (path.name, address) == ("demo", DISTRIBUTION) and names == ["web_acl_id"]:
+                continue
+            problems.append(f"{address} ignores changes to {', '.join(names) or 'something'}")
+    return problems
+
+
+IGNORE_SAMPLES = {
+    "the-kill-switch-on-the-function": (
+        "demo",
+        FUNCTION,
+        "  lifecycle {\n    ignore_changes = [reserved_concurrent_executions]\n  }\n",
+    ),
+    "the-ceilings-on-the-table": (
+        "demo",
+        TABLE,
+        "  lifecycle {\n    ignore_changes = [on_demand_throughput]\n  }\n",
+    ),
+    "everything-on-the-function-url": (
+        "demo",
+        "aws_lambda_function_url.demo",
+        "  lifecycle {\n    ignore_changes = all\n  }\n",
+    ),
+    "the-pinned-policy-on-the-deploy-role": (
+        "bootstrap",
+        "aws_iam_role_policy.deploy",
+        "  lifecycle {\n    ignore_changes = [policy]\n  }\n",
+    ),
+    "the-trust-policy-on-the-deploy-role": (
+        "bootstrap",
+        "aws_iam_role.deploy",
+        "  lifecycle {\n    ignore_changes = [assume_role_policy]\n  }\n",
+    ),
+}
+
+
+class TestNothingIsLeftAsItWas:
+    @pytest.mark.parametrize("name", list(ROOTS))
+    def test_r79_r92_no_resource_ignores_changes_but_the_distributions_web_acl(
+        self, name: str
+    ) -> None:
+        assert ignore_changes_problems(ROOTS[name]) == []
+
+    @pytest.mark.parametrize("case", list(IGNORE_SAMPLES))
+    def test_r79_r92_the_same_check_sees_an_ignored_change(self, tmp_path: Path, case: str) -> None:
+        name, address, sample = IGNORE_SAMPLES[case]
+        copy = copy_root(tmp_path, ROOTS[name])
+        add_to_copy(copy, Absent(name, address, (), "block", "lifecycle", sample, ""))
+        problems = ignore_changes_problems(copy)
+        assert len(problems) == 1 and problems[0].startswith(f"{address} ignores changes to")
+
+    def test_r78_the_distribution_ignoring_more_than_its_web_acl_is_seen(
+        self, tmp_path: Path
+    ) -> None:
+        """``enabled`` beside ``web_acl_id`` would stop the kill switch
+        disabling the distribution."""
+        copy = copy_root(tmp_path, DEMO)
+        main = copy / "main.tf"
+        text = main.read_text(encoding="utf-8")
+        assert text.count("    ignore_changes = [web_acl_id]\n") == 1
+        main.write_text(
+            text.replace("ignore_changes = [web_acl_id]", "ignore_changes = [web_acl_id, enabled]"),
+            encoding="utf-8",
+        )
+        assert ignore_changes_problems(copy) == [
+            f"{DISTRIBUTION} ignores changes to web_acl_id, enabled"
+        ]
+
+
 # --- What the offline reading cannot follow is refused ------------------------------------------
 
 
