@@ -33,6 +33,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -207,7 +208,13 @@ def run_job(
         if directory.exists():
             shutil.rmtree(directory)
         directory.mkdir()
-    (workspace / "infra").symlink_to(infra or REPO_ROOT / "infra")
+    # A copy, never a link: the steps are real shell, and a workflow under
+    # test that wrote into infra/ must not be able to write into the repository.
+    shutil.copytree(
+        infra or REPO_ROOT / "infra",
+        workspace / "infra",
+        ignore=shutil.ignore_patterns(".terraform"),
+    )
     for name in ("python", "terraform"):
         stub = stubs / name
         stub.write_text(STUB, encoding="utf-8")
@@ -264,7 +271,20 @@ def replace_in_job(workflow: str, name: str, old: str, new: str) -> str:
 
 # --- Problems common to both jobs -----------------------------------------------------------------
 
-HIDDEN_OPTIONS = re.compile(r"PYTEST_ADDOPTS|TF_CLI_ARGS|TF_VAR_|TF_CLI_CONFIG_FILE|GITHUB_ENV")
+HIDDEN_OPTIONS = re.compile(
+    r"PYTEST_ADDOPTS|TF_CLI_ARGS|TF_VAR_|TF_CLI_CONFIG_FILE|GITHUB_ENV|GITHUB_PATH|BASH_ENV"
+)
+
+#: What a guarded job and its steps may be made of. ``run_job`` executes each
+#: ``run`` script with ``bash -e``, an empty environment and the workspace as
+#: its directory — GitHub's defaults. Any key that changes one of those
+#: (``env``, ``defaults``, ``shell``, ``working-directory``, ``container``,
+#: ``strategy``) would make the real job differ from the one the guard ran,
+#: so it is refused rather than modelled. Adding a key here is a decision to
+#: teach ``run_job`` about it.
+JOB_KEYS = {"runs-on", "steps"}
+STEP_KEYS = {"name", "uses", "with", "run"}
+WORKFLOW_KEYS = {"name", "on", "jobs"}
 
 
 def blocking_problems(name: str, current: Job | None) -> list[str]:
@@ -278,11 +298,45 @@ def blocking_problems(name: str, current: Job | None) -> list[str]:
     runner = current.keys.get("runs-on", "")
     if runner not in {"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"}:
         problems.append(f"the {name} job runs on {runner!r}, not x86_64 Linux")
+    for key in sorted((set(current.keys) | set(current.mappings)) - JOB_KEYS):
+        if key not in {"continue-on-error", "if"}:
+            problems.append(f"the {name} job sets `{key}`, which the guard does not model")
     for step in current.steps:
         if "if" in step.keys:
             problems.append(f"a {name} step is conditional: {step.keys.get('name')}")
         if "continue-on-error" in step.keys:
             problems.append(f"a {name} step has continue-on-error: {step.keys.get('name')}")
+        for key in sorted((set(step.keys) | set(step.mappings)) - STEP_KEYS):
+            if key not in {"continue-on-error", "if"}:
+                problems.append(f"a {name} step sets `{key}`, which the guard does not model")
+    return problems
+
+
+def workflow_problems(workflow: str) -> list[str]:
+    """What applies to every job from outside it: a top-level ``env`` or
+    ``defaults``, and a ``pull_request`` trigger that is absent or filtered
+    (``paths``, ``paths-ignore``, ``branches``, ``types``) so that some pull
+    requests never run the jobs at all."""
+    problems = []
+    top = re.findall(r"^([A-Za-z_][\w-]*):", workflow, flags=re.MULTILINE)
+    problems += [
+        f"the workflow sets `{key}` for every job" for key in top if key not in WORKFLOW_KEYS
+    ]
+    block = re.search(r"^on:\n(?P<body>(?:^(?:  .*|\s*)\n)+)", workflow, flags=re.MULTILINE)
+    if block is None:
+        return [*problems, "the workflow's triggers are not a block this guard reads"]
+    lines = [
+        line
+        for line in block["body"].splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    events = {line.strip() for line in lines if re.fullmatch(r"  \S.*", line)}
+    if "pull_request:" not in events:
+        problems.append("the workflow does not run on every pull request")
+    else:
+        after = lines[lines.index("  pull_request:") + 1 :]
+        if after and after[0].startswith("    "):
+            problems.append(f"the pull_request trigger is filtered: {after[0].strip()}")
     return problems
 
 
@@ -327,6 +381,7 @@ def package_problems(workflow: str, tmp_path: Path) -> list[str]:
         if failing.passed:
             problems.append(f"the job passes when `{shlex.join(command)}` fails")
     problems += hidden_option_problems(workflow)
+    problems += workflow_problems(workflow)
     return problems
 
 
@@ -385,6 +440,41 @@ PACKAGE_BREAKS = {
         "  package:\n    runs-on: ubuntu-latest\n    continue-on-error: true\n",
     ),
     "job-removed": ("\n  package:\n", "\n  package-disabled:\n"),
+    # narrowing that arrives through configuration, not through a command line
+    "mypy-first-in-a-shell-without-e": (
+        '        run: |\n          python -m pip install "mypy >= 1.10"\n'
+        "          python -m mypy --strict hosting/build_package.py hosting/verify_package.py\n",
+        "        shell: bash {0}\n        run: |\n"
+        "          python -m mypy --strict hosting/build_package.py hosting/verify_package.py\n"
+        '          python -m pip install "mypy >= 1.10"\n',
+    ),
+    "job-default-shell": (
+        "  package:\n    runs-on: ubuntu-latest\n",
+        "  package:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+        "        shell: bash {0}\n",
+    ),
+    "job-env": (
+        "  package:\n    runs-on: ubuntu-latest\n",
+        "  package:\n    runs-on: ubuntu-latest\n    env:\n      PYTHONPATH: .github/shims\n",
+    ),
+    "step-env": (
+        "      - name: Verify the archive the build wrote, V1-V7 (R72)\n",
+        "      - name: Verify the archive the build wrote, V1-V7 (R72)\n"
+        "        env:\n          PYTHONPATH: .github/shims\n",
+    ),
+    "step-working-directory": (
+        "      - name: Verify the archive the build wrote, V1-V7 (R72)\n",
+        "      - name: Verify the archive the build wrote, V1-V7 (R72)\n"
+        "        working-directory: .github/shims\n",
+    ),
+    "job-in-a-container": (
+        "  package:\n    runs-on: ubuntu-latest\n",
+        "  package:\n    runs-on: ubuntu-latest\n    container: python:3.11\n",
+    ),
+    "job-matrix": (
+        "  package:\n    runs-on: ubuntu-latest\n",
+        "  package:\n    runs-on: ubuntu-latest\n    strategy:\n      fail-fast: false\n",
+    ),
 }
 
 
@@ -457,6 +547,7 @@ def infra_problems(workflow: str, tmp_path: Path) -> list[str]:
     if settings.get("terraform_wrapper") != "false":
         problems.append("the setup-terraform wrapper is on")
     problems += hidden_option_problems(workflow)
+    problems += workflow_problems(workflow)
 
     declared = declared_runs(TESTS_DIR)
     clean = run_job(current.steps, tmp_path, passed=declared)
@@ -586,6 +677,53 @@ INFRA_BREAKS = {
         "  infra:\n    runs-on: ubuntu-latest\n    continue-on-error: true\n",
     ),
     "job-removed": ("\n  infra:\n", "\n  infra-disabled:\n"),
+    # narrowing that arrives through the environment or configuration
+    "bash-env-in-job-env": (
+        "  infra:\n    runs-on: ubuntu-latest\n",
+        "  infra:\n    runs-on: ubuntu-latest\n    env:\n      SHIMS: .github/shims/env.sh\n",
+    ),
+    "bash-env-named": (
+        "      - name: terraform fmt -check\n",
+        "      - name: terraform fmt -check\n"
+        "        env:\n          BASH_ENV: .github/shims/env.sh\n",
+    ),
+    "github-path-shim": (
+        "      - name: terraform fmt -check\n",
+        "      - name: Shim\n"
+        '        run: echo "$PWD/.github/shims" >> "${GITHUB_PATH:-/dev/null}"\n'
+        "      - name: terraform fmt -check\n",
+    ),
+    "step-shell": (
+        "      - name: terraform fmt -check\n",
+        "      - name: terraform fmt -check\n        shell: bash {0}\n",
+    ),
+    "job-defaults": (
+        "  infra:\n    runs-on: ubuntu-latest\n",
+        "  infra:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+        "        working-directory: infra/bootstrap\n",
+    ),
+    "terraform-shadowed-by-a-function": (
+        "          terraform -chdir=infra/demo test -no-color | tee terraform-test.log\n",
+        '          terraform() { echo "Success! 99 passed, 0 failed."; }\n'
+        "          terraform -chdir=infra/demo test -no-color | tee terraform-test.log\n",
+    ),
+}
+
+WORKFLOW_BREAKS = {
+    "pull-request-paths-ignore": (
+        "  pull_request:\n",
+        "  pull_request:\n    paths-ignore:\n      - 'infra/**'\n      - 'hosting/**'\n",
+    ),
+    "pull-request-paths": ("  pull_request:\n", "  pull_request:\n    paths:\n      - 'docs/**'\n"),
+    "pull-request-branches": ("  pull_request:\n", "  pull_request:\n    branches: [release]\n"),
+    "pull-request-types": ("  pull_request:\n", "  pull_request:\n    types: [labeled]\n"),
+    "pull-request-removed": ("  pull_request:\n", ""),
+    "pull-request-target-instead": ("  pull_request:\n", "  pull_request_target:\n"),
+    "workflow-env": ("\njobs:\n", "\nenv:\n  BASH_ENV: .github/shims/env.sh\n\njobs:\n"),
+    "workflow-defaults": (
+        "\njobs:\n",
+        "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
+    ),
 }
 
 
@@ -609,6 +747,22 @@ class TestInfraJobR80:
     def test_r80_the_workflow_runs_on_every_pull_request(self) -> None:
         triggers = WORKFLOW.read_text(encoding="utf-8").split("jobs:", 1)[0]
         assert re.search(r"^  pull_request:\s*$", triggers, flags=re.MULTILINE), triggers
+        assert workflow_problems(WORKFLOW.read_text(encoding="utf-8")) == []
+
+    @pytest.mark.parametrize("case", list(WORKFLOW_BREAKS))
+    def test_r73_r80_a_filtered_trigger_or_a_workflow_wide_setting_fails_both_guards(
+        self, tmp_path: Path, case: str
+    ) -> None:
+        """The line above this test matched ``pull_request:`` whatever
+        followed it, so ``paths-ignore: [infra/**]`` — a workflow that never
+        runs the infra job on an infra change — passed."""
+        old, new = WORKFLOW_BREAKS[case]
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert text.count(old) == 1, old
+        workflow = text.replace(old, new)
+        assert workflow_problems(workflow) != []
+        assert package_problems(workflow, tmp_path) != []
+        assert infra_problems(workflow, tmp_path) != []
 
 
 class TestTheHarness:
@@ -668,3 +822,102 @@ class TestTheHarness:
             str(tmp_path / "stubs" / "terraform"),
             str(tmp_path / "stubs" / "python"),
         ]
+
+
+# --- The type-check step's command, run for real ------------------------------------------------
+
+
+class TestTheTypeCheckStepCanFailR73:
+    """The guard above pins the step's command line. A command line is not a
+    check: ``[[tool.mypy.overrides]] ignore_errors`` in ``pyproject.toml`` or
+    a ``# mypy: ignore-errors`` comment in a script would leave
+    ``python -m mypy --strict <two paths>`` exactly as written and unable to
+    report anything. So the step's own command is run here, with the
+    repository's configuration, on the two scripts as committed (it must
+    pass) and on copies with a type error planted in each (it must fail and
+    name the file). mypy is a declared ``dev`` dependency and needs no
+    network."""
+
+    COMMAND = PACKAGE_COMMANDS[0][1:]
+    UNTYPED = "\n\ndef planted(value):\n    return value\n"
+    WRONG = "\n\ndef planted() -> str:\n    return 1\n"
+
+    def tree(self, tmp_path: Path) -> Path:
+        tree = tmp_path / "tree"
+        (tree / "hosting").mkdir(parents=True)
+        shutil.copy(REPO_ROOT / "pyproject.toml", tree / "pyproject.toml")
+        for name in ("build_package.py", "verify_package.py"):
+            shutil.copy(REPO_ROOT / "hosting" / name, tree / "hosting" / name)
+        return tree
+
+    def step(self, tree: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, *self.COMMAND],
+            cwd=tree,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(tree), "LANG": "C.UTF-8"},
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    def test_r73_the_command_is_the_steps(self) -> None:
+        assert self.COMMAND == [
+            "-m",
+            "mypy",
+            "--strict",
+            "hosting/build_package.py",
+            "hosting/verify_package.py",
+        ]
+
+    def test_r73_the_two_scripts_pass_the_steps_command_as_committed(self, tmp_path: Path) -> None:
+        completed = self.step(self.tree(tmp_path))
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert "no issues found in 2 source files" in completed.stdout
+
+    @pytest.mark.parametrize("script", ["build_package.py", "verify_package.py"])
+    @pytest.mark.parametrize("planted", [UNTYPED, WRONG], ids=["untyped", "wrong-return"])
+    def test_r73_a_type_error_in_either_script_fails_the_steps_command(
+        self, tmp_path: Path, script: str, planted: str
+    ) -> None:
+        tree = self.tree(tmp_path)
+        with (tree / "hosting" / script).open("a", encoding="utf-8") as handle:
+            handle.write(planted)
+        completed = self.step(tree)
+        assert completed.returncode == 1, completed.stdout + completed.stderr
+        assert f"hosting/{script}" in completed.stdout
+        assert "Found 1 error in 1 file" in completed.stdout
+
+    @pytest.mark.parametrize(
+        "silencer",
+        ["override-in-pyproject", "inline-comment", "ignore-errors-for-every-module"],
+    )
+    def test_r73_control_configuration_can_silence_the_same_command(
+        self, tmp_path: Path, silencer: str
+    ) -> None:
+        """What the two tests above are for: with the planted error still in
+        place, each of these leaves the command line unchanged and makes it
+        pass. If the repository ever carried one, the planted-error test
+        would fail — which is the point of running the command instead of
+        reading it."""
+        tree = self.tree(tmp_path)
+        script = tree / "hosting" / "verify_package.py"
+        text = script.read_text(encoding="utf-8") + self.UNTYPED
+        project = tree / "pyproject.toml"
+        if silencer == "inline-comment":
+            text = "# mypy: ignore-errors\n" + text
+        elif silencer == "override-in-pyproject":
+            with project.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    '\n[[tool.mypy.overrides]]\nmodule = ["verify_package"]\nignore_errors = true\n'
+                )
+        else:
+            settings = project.read_text(encoding="utf-8")
+            assert settings.count("[tool.mypy]\n") == 1
+            project.write_text(
+                settings.replace("[tool.mypy]\n", "[tool.mypy]\nignore_errors = true\n"),
+                encoding="utf-8",
+            )
+        script.write_text(text, encoding="utf-8")
+        completed = self.step(tree)
+        assert completed.returncode == 0, completed.stdout + completed.stderr
