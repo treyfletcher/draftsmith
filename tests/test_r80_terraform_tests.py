@@ -93,14 +93,12 @@ RELIED_ON: dict[str, str] = {
     "aws_cloudfront_distribution.origin.domain_name": "string, configured",
     "aws_cloudfront_distribution.origin.origin_access_control_id": "string, configured",
     "aws_cloudfront_distribution.default_cache_behavior": "nested block, list (max 1)",
-    "aws_cloudfront_distribution.default_cache_behavior.cache_policy_id": "string, configured",
-    "aws_cloudfront_distribution.default_cache_behavior.origin_request_policy_id": "string",
     "aws_cloudfront_distribution.default_cache_behavior.response_headers_policy_id": "string",
     "aws_cloudfront_distribution.default_cache_behavior.allowed_methods": "set(string)",
     "aws_cloudfront_distribution.default_cache_behavior.viewer_protocol_policy": "string",
     "aws_cloudfront_distribution.ordered_cache_behavior": "nested block, list",
     "aws_cloudfront_distribution.ordered_cache_behavior.path_pattern": "string, configured",
-    "aws_cloudfront_distribution.ordered_cache_behavior.cache_policy_id": "string, configured",
+    "aws_cloudfront_distribution.ordered_cache_behavior.response_headers_policy_id": "string",
     "aws_cloudfront_distribution.ordered_cache_behavior.allowed_methods": "set(string)",
     "aws_cloudfront_distribution.ordered_cache_behavior.viewer_protocol_policy": "string",
     "aws_cloudfront_distribution.viewer_certificate": "nested block, list (max 1)",
@@ -108,12 +106,37 @@ RELIED_ON: dict[str, str] = {
     "aws_cloudfront_distribution.viewer_certificate.acm_certificate_arn": "string, configured",
     "aws_cloudfront_distribution.viewer_certificate.ssl_support_method": "string, configured",
     "aws_cloudfront_distribution.viewer_certificate.minimum_protocol_version": "string",
-    "data.aws_cloudfront_cache_policy.id": "string, computed (overridden)",
-    "data.aws_cloudfront_origin_request_policy.id": "string, computed (overridden)",
+    "data.aws_cloudfront_cache_policy.name": "string, configured",
+    "data.aws_cloudfront_cache_policy.id": "string, optional and not computed: null under a mock",
+    "data.aws_cloudfront_origin_request_policy.name": "string, configured",
+    "data.aws_cloudfront_origin_request_policy.id": "string, optional, not computed: null",
+    "data.aws_cloudfront_response_headers_policy.name": "string, configured",
     "data.aws_cloudfront_response_headers_policy.id": "string, computed (overridden)",
 }
 
 SET_TYPED = {path for path, shape in RELIED_ON.items() if shape.startswith("set(")}
+
+#: What a mocked provider can supply. Terraform's mock (and an ``override_*``
+#: block, which goes through the same code) fills in an attribute only if the
+#: provider's schema marks it *computed*; a value given for any other
+#: attribute is ignored without a message. Read from the provider's schema
+#: source at the locked version, v6.75.0 (``Computed: true``, or the ``id``
+#: the SDK adds when a schema declares none), for each attribute the test
+#: files override. First confirmed by CI, like everything in RELIED_ON.
+COMPUTED: dict[str, set[str]] = {
+    "aws_lambda_function_url": {"function_url"},
+    "aws_cloudfront_distribution": {"arn", "domain_name", "id"},
+    "data.aws_cloudfront_response_headers_policy": {"id"},
+}
+
+#: Optional arguments that the same schema source does **not** mark computed
+#: and that the root leaves unset: null in every mocked run, whatever an
+#: override says. The two managed-policy lookups whose ``id`` this is are why
+#: no run can assert a behaviour's cache policy by value (spec flag S44).
+NULL_UNDER_A_MOCK = {
+    "data.aws_cloudfront_cache_policy.id",
+    "data.aws_cloudfront_origin_request_policy.id",
+}
 
 #: R80 (a)'s list, as the attributes the runs must read between them.
 R80_A_READS = {
@@ -133,10 +156,8 @@ R80_A_READS = {
     "aws_dynamodb_table.billing_mode",
     "aws_dynamodb_table.on_demand_throughput.max_read_request_units",
     "aws_dynamodb_table.on_demand_throughput.max_write_request_units",
-    "aws_cloudfront_distribution.default_cache_behavior.cache_policy_id",
     "aws_cloudfront_distribution.default_cache_behavior.allowed_methods",
     "aws_cloudfront_distribution.default_cache_behavior.viewer_protocol_policy",
-    "aws_cloudfront_distribution.ordered_cache_behavior.cache_policy_id",
     "aws_cloudfront_distribution.ordered_cache_behavior.allowed_methods",
     "aws_cloudfront_distribution.ordered_cache_behavior.viewer_protocol_policy",
     "aws_cloudfront_distribution.viewer_certificate.cloudfront_default_certificate",
@@ -144,6 +165,25 @@ R80_A_READS = {
     "aws_cloudfront_distribution.viewer_certificate.minimum_protocol_version",
     "aws_cloudfront_distribution.aliases",
     "aws_cloudfront_distribution.enabled",
+}
+
+#: R80 (a) also lists "each behaviour's cache policy". Under a mocked provider
+#: these two attributes are null in every run (NULL_UNDER_A_MOCK), so a run
+#: cannot assert them; what the runs read instead is each lookup's name, and
+#: the premise itself. ``tests/test_r74_r80_demo_root.py`` checks which lookup
+#: each behaviour refers to. Flagged for the PM as S44.
+R80_A_NOT_ASSERTABLE_UNDER_A_MOCK = {
+    "aws_cloudfront_distribution.default_cache_behavior.cache_policy_id",
+    "aws_cloudfront_distribution.ordered_cache_behavior.cache_policy_id",
+}
+R80_A_READ_INSTEAD = {
+    "data.aws_cloudfront_cache_policy.name",
+    "data.aws_cloudfront_cache_policy.id",
+    "data.aws_cloudfront_origin_request_policy.name",
+    "data.aws_cloudfront_origin_request_policy.id",
+    "data.aws_cloudfront_response_headers_policy.name",
+    "aws_cloudfront_distribution.default_cache_behavior.response_headers_policy_id",
+    "aws_cloudfront_distribution.ordered_cache_behavior.response_headers_policy_id",
 }
 
 #: R80 (a)'s negative runs: the variable that must fail, and a test of the values given.
@@ -266,7 +306,7 @@ class View(Mapping[str, Any]):
     def __getitem__(self, name: str) -> Any:
         path = f"{self._path}.{name}"
         self._reads.paths.add(path)
-        if name in self._override:
+        if name in self._override and name in COMPUTED.get(self._path, set()):
             value = self._override[name]
         elif name in self._block.attributes:
             value = self._evaluator().evaluate(self._block.attributes[name])
@@ -275,6 +315,8 @@ class View(Mapping[str, Any]):
                 View(path, child, {}, self._evaluator, self._reads)
                 for child in self._block.children(name)
             ]
+        elif path in NULL_UNDER_A_MOCK:
+            return None
         else:
             return Ref(f"(unconfigured) {path}")
         if path in SET_TYPED and isinstance(value, list):
@@ -547,29 +589,92 @@ class TestLayout:
         assert (fmt_problems(text) == []) is clean, fmt_problems(text)
 
 
+def override_problems(root: Any, blocks: list[Block]) -> list[str]:
+    """An override must set only what the mock can set and the root does not:
+    a configured attribute would let an assertion pass on the override instead
+    of the configuration, and a non-computed one is ignored by Terraform, so
+    the assertion written against it fails in CI or passes on a null."""
+    problems = []
+    for target, values in overrides(blocks).items():
+        address = target.removeprefix("data.")
+        block = root.data[address] if target.startswith("data.") else root.resource(address)
+        kind = target.rsplit(".", 1)[0]
+        configured = set(block.attributes) | {child.kind for child in block.blocks}
+        for name in sorted(values):
+            if name in configured:
+                problems.append(f"{target}.{name} is configured by the root")
+            elif name not in COMPUTED.get(kind, set()):
+                problems.append(f"{target}.{name} is not a computed attribute the mock fills in")
+    return problems
+
+
+def file_and_run_blocks(file: TfTestFile) -> list[Block]:
+    return [*file.blocks, *(b for run in file.runs for b in run.blocks)]
+
+
+OVERRIDE_SAMPLES = {
+    "masks-a-configured-value": (
+        "override_resource {\n  target = aws_lambda_function.demo\n"
+        "  values = {\n    memory_size = 512\n  }\n}\n",
+        "aws_lambda_function.demo.memory_size is configured by the root",
+    ),
+    "cache-policy-id-is-not-computed": (
+        "override_data {\n  target = data.aws_cloudfront_cache_policy.caching_disabled\n"
+        '  values = {\n    id = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"\n  }\n}\n',
+        "data.aws_cloudfront_cache_policy.caching_disabled.id is not a computed attribute",
+    ),
+    "origin-request-policy-id-is-not-computed": (
+        "override_data {\n"
+        "  target = data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header\n"
+        '  values = {\n    id = "b689b0a8-53d0-40ab-baf2-68738e2966ac"\n  }\n}\n',
+        "all_viewer_except_host_header.id is not a computed attribute",
+    ),
+    "an-attribute-nobody-verified": (
+        "override_resource {\n  target = aws_dynamodb_table.sessions\n"
+        '  values = {\n    arn = "arn:aws:dynamodb:us-east-1:123456789012:table/x"\n  }\n}\n',
+        "aws_dynamodb_table.sessions.arn is not a computed attribute the mock fills in",
+    ),
+}
+
+
 class TestOverridesAreNotVacuous:
     def test_r80_overrides_set_only_what_the_root_leaves_to_the_provider(
         self, root: Any, files: list[TfTestFile]
     ) -> None:
+        seen = 0
         for file in files:
-            blocks = [*file.blocks, *(b for run in file.runs for b in run.blocks)]
-            for target, values in overrides(blocks).items():
-                address = target.removeprefix("data.")
-                block = root.data[address] if target.startswith("data.") else root.resource(address)
-                configured = set(block.attributes) | {child.kind for child in block.blocks}
-                assert not set(values) & configured, (target, set(values) & configured)
+            blocks = file_and_run_blocks(file)
+            seen += len(overrides(blocks))
+            assert override_problems(root, blocks) == [], file.path.name
+        assert seen == 3, "the function URL, the distribution and one managed-policy lookup"
 
-    def test_r80_the_override_check_sees_a_masking_override(
-        self, root: Any, tmp_path: Path
+    @pytest.mark.parametrize("case", list(OVERRIDE_SAMPLES))
+    def test_r80_the_override_check_sees_a_masking_or_ignored_override(
+        self, root: Any, tmp_path: Path, case: str
     ) -> None:
+        text, reason = OVERRIDE_SAMPLES[case]
         path = tmp_path / "x.tftest.hcl"
-        path.write_text(
-            "override_resource {\n  target = aws_lambda_function.demo\n"
-            "  values = {\n    memory_size = 512\n  }\n}\n",
-            encoding="utf-8",
-        )
-        values = overrides(read_file(path))["aws_lambda_function.demo"]
-        assert set(values) & set(root.resource("aws_lambda_function.demo").attributes)
+        path.write_text(text, encoding="utf-8")
+        problems = override_problems(root, read_file(path))
+        assert len(problems) == 1 and reason in problems[0], problems
+
+    def test_r80_an_ignored_override_does_not_reach_the_offline_evaluation_either(
+        self, root: Any, files: list[TfTestFile], tmp_path: Path
+    ) -> None:
+        """The model must fail where Terraform would: with the first
+        version's override of the cache policy's id put back, that id is
+        still null here, so an assertion on its value does not hold."""
+        text, _ = OVERRIDE_SAMPLES["cache-policy-id-is-not-computed"]
+        original = files[0].path.read_text(encoding="utf-8")
+        path = tmp_path / "demo.tftest.hcl"
+        path.write_text(text + original, encoding="utf-8")
+        file = TfTestFile(path, read_file(path))
+        run = next(r for r in file.runs if r.labels[0] == "distribution_r78")
+        behaviour = run_evaluator(root, file, run, Reads()).scope["aws_cloudfront_distribution"][
+            "demo"
+        ]["default_cache_behavior"][0]
+        assert behaviour["cache_policy_id"] is None
+        assert behaviour["response_headers_policy_id"] == "67f7725c-6f97-4210-82d7-5512b31e9d03"
 
 
 class TestEveryRunWouldPass:
@@ -631,6 +736,8 @@ class TestEveryRunWouldPass:
             for check in run.children("assert"):
                 evaluator.evaluate(check.attributes["condition"])
         assert reads.paths >= R80_A_READS, sorted(R80_A_READS - reads.paths)
+        assert reads.paths >= R80_A_READ_INSTEAD, sorted(R80_A_READ_INSTEAD - reads.paths)
+        assert not reads.paths & R80_A_NOT_ASSERTABLE_UNDER_A_MOCK
         assert reads.paths == set(RELIED_ON), (
             sorted(reads.paths - set(RELIED_ON)),
             sorted(set(RELIED_ON) - reads.paths),
@@ -640,9 +747,15 @@ class TestEveryRunWouldPass:
 MUTATIONS = [
     ("  memory_size = 512\n", "  memory_size = 256\n"),
     ('  authorization_type = "AWS_IAM"\n', '  authorization_type = "NONE"\n'),
+    ('  name = "Managed-CachingDisabled"\n', '  name = "Managed-CachingOptimized"\n'),
     (
-        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
-        "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id\n",
+        '  name = "Managed-AllViewerExceptHostHeader"\n',
+        '  name = "Managed-AllViewer"\n',
+    ),
+    (
+        "    response_headers_policy_id = data.aws_cloudfront_response_headers_policy."
+        "security_headers.id\n",
+        "    response_headers_policy_id = null\n",
     ),
     ("var.demo_enabled ? var.reserved_concurrency : 0", "var.reserved_concurrency"),
     (
@@ -652,26 +765,114 @@ MUTATIONS = [
 ]
 
 
+SWAPPED_CACHE_POLICY = (
+    "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id\n",
+    "    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id\n",
+)
+
+
+def failing_runs(root: Any, files: list[TfTestFile]) -> list[str]:
+    failed = []
+    for file, run in all_runs(files):
+        if expected_failures(run):
+            continue
+        evaluator = run_evaluator(root, file, run, Reads())
+        for check in run.children("assert"):
+            if evaluator.evaluate(check.attributes["condition"]) is not True:
+                failed.append(run.labels[0])
+    return failed
+
+
+def demo_copy(tmp_path: Path, old: str, new: str) -> Any:
+    copy = tmp_path / "demo"
+    copy.mkdir()
+    for path in DEMO.glob("*.tf"):
+        (copy / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    main = copy / "main.tf"
+    text = main.read_text(encoding="utf-8")
+    assert old in text
+    main.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return read_root(copy)
+
+
+class TestWhatTheMockCannotShowS44:
+    """The limit of the mocked runs, pinned so that it cannot be forgotten
+    and cannot quietly stop being true."""
+
+    def test_r80_a_default_behaviour_that_caches_is_invisible_to_the_mocked_runs(
+        self, files: list[TfTestFile], tmp_path: Path
+    ) -> None:
+        """AC28: "fails if ... the default behaviour could cache". With the
+        default behaviour pointed at the *caching* policy, every run still
+        holds here, as it would in CI: both lookups' ids are null under the
+        mock. The check that does see it is the offline one, by reference
+        (``test_r78_the_default_behaviour_never_caches``), exercised on the
+        same mutated root below."""
+        from .test_r74_r80_demo_root import MANAGED_POLICY_DATA, REQUIRED
+
+        mutated = demo_copy(tmp_path, *SWAPPED_CACHE_POLICY)
+        assert failing_runs(mutated, files) == []
+        behaviour = mutated.resource("aws_cloudfront_distribution.demo").child(
+            "default_cache_behavior"
+        )
+        reference = root_evaluator(mutated, REQUIRED).evaluate(
+            behaviour.attributes["cache_policy_id"]
+        )
+        assert isinstance(reference, Ref)
+        address = reference.path.removeprefix("data.").removesuffix(".id")
+        assert MANAGED_POLICY_DATA[address] == "Managed-CachingOptimized"
+
+    def test_r80_the_premise_is_asserted_by_a_run_that_fails_when_it_stops_holding(
+        self,
+        root: Any,
+        files: list[TfTestFile],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If a later provider makes these ids computed, the mock will supply
+        them, the run "managed_policy_lookups_r78" will fail in CI, and its
+        message says to restore the per-behaviour assertions. Shown here by
+        evaluating the runs in that world: the ids computed, and overridden."""
+        assert failing_runs(root, files) == []
+        monkeypatch.setattr("tests.test_r80_terraform_tests.NULL_UNDER_A_MOCK", set())
+        monkeypatch.setitem(COMPUTED, "data.aws_cloudfront_cache_policy", {"id"})
+        monkeypatch.setitem(COMPUTED, "data.aws_cloudfront_origin_request_policy", {"id"})
+        text = "".join(
+            OVERRIDE_SAMPLES[name][0]
+            for name in (
+                "cache-policy-id-is-not-computed",
+                "origin-request-policy-id-is-not-computed",
+            )
+        )
+        text += (
+            "override_data {\n  target = data.aws_cloudfront_cache_policy.caching_optimized\n"
+            '  values = {\n    id = "658327ea-f89d-4fab-a63d-7e88639e58f6"\n  }\n}\n'
+        )
+        path = tmp_path / "demo.tftest.hcl"
+        path.write_text(text + files[0].path.read_text(encoding="utf-8"), encoding="utf-8")
+        assert failing_runs(root, [TfTestFile(path, read_file(path))]) == [
+            "managed_policy_lookups_r78"
+        ]
+
+    def test_r80_every_run_asserts_or_expects_something(self, files: list[TfTestFile]) -> None:
+        """A run with nothing to check passes whatever the root says. The one
+        exception is the positive control of the negative runs, which is a
+        check by being a plan that must succeed."""
+        empty = [
+            run.labels[0]
+            for _, run in all_runs(files)
+            if not run.children("assert") and not expected_failures(run)
+        ]
+        assert empty == ["accepts_the_paired_domain_and_certificate"]
+        for _, run in all_runs(files):
+            for check in run.children("assert"):
+                assert set(check.attributes) == {"condition", "error_message"}
+                assert evaluate(check.attributes["error_message"]).strip()
+
+
 class TestTheRunsHaveTeeth:
     @pytest.mark.parametrize(("old", "new"), MUTATIONS, ids=[m[1].strip()[:40] for m in MUTATIONS])
     def test_r80_a_changed_root_fails_some_run(
         self, files: list[TfTestFile], tmp_path: Path, old: str, new: str
     ) -> None:
-        copy = tmp_path / "demo"
-        copy.mkdir()
-        for path in DEMO.glob("*.tf"):
-            (copy / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-        main = copy / "main.tf"
-        text = main.read_text(encoding="utf-8")
-        assert old in text
-        main.write_text(text.replace(old, new, 1), encoding="utf-8")
-        mutated = read_root(copy)
-        failed = []
-        for file, run in all_runs(files):
-            if expected_failures(run):
-                continue
-            evaluator = run_evaluator(mutated, file, run, Reads())
-            for check in run.children("assert"):
-                if evaluator.evaluate(check.attributes["condition"]) is not True:
-                    failed.append(run.labels[0])
-        assert failed
+        assert failing_runs(demo_copy(tmp_path, old, new), files)

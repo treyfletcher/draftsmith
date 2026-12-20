@@ -12,29 +12,17 @@ variables {
   origin_access_control_id = "E2OACEXAMPLE01"
 }
 
-# The four managed policies, each with its real id, so that an assertion can
-# tell which policy a behaviour uses.
-override_data {
-  target = data.aws_cloudfront_cache_policy.caching_disabled
-  values = {
-    id = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
-  }
-}
-
-override_data {
-  target = data.aws_cloudfront_cache_policy.caching_optimized
-  values = {
-    id = "658327ea-f89d-4fab-a63d-7e88639e58f6"
-  }
-}
-
-override_data {
-  target = data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header
-  values = {
-    id = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-  }
-}
-
+# The managed policies. A mocked provider fills in *computed* attributes only,
+# and an override can set nothing else. In hashicorp/aws 6.75.0 the `id` of the
+# cache-policy and origin-request-policy data sources is an optional argument,
+# not a computed attribute, so under the mock it is null whatever an override
+# says: those lookups cannot be told apart by value here, and a behaviour's
+# cache_policy_id and origin_request_policy_id are null in every run. The run
+# "managed_policy_lookups_r78" asserts the lookups' names and pins that premise,
+# so the day the mock does supply an id that run fails and says what to restore.
+# Which lookup each behaviour uses is checked by reference in tests/ (spec
+# flag S44). The response-headers lookup's id is computed: it is overridden
+# with the real id and asserted on both behaviours.
 override_data {
   target = data.aws_cloudfront_response_headers_policy.security_headers
   values = {
@@ -225,13 +213,37 @@ run "only_through_cloudfront_r77" {
   }
 }
 
-run "distribution_r78" {
+run "managed_policy_lookups_r78" {
   command = apply
 
   assert {
-    condition     = one(aws_cloudfront_distribution.demo.default_cache_behavior).cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
-    error_message = "R78: the default behaviour uses Managed-CachingDisabled."
+    condition     = data.aws_cloudfront_cache_policy.caching_disabled.name == "Managed-CachingDisabled"
+    error_message = "R78: the default behaviour's cache policy is looked up as Managed-CachingDisabled."
   }
+
+  assert {
+    condition     = data.aws_cloudfront_cache_policy.caching_optimized.name == "Managed-CachingOptimized"
+    error_message = "R78: the /static/* cache policy is looked up as Managed-CachingOptimized."
+  }
+
+  assert {
+    condition     = data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.name == "Managed-AllViewerExceptHostHeader"
+    error_message = "R78: the origin request policy is looked up as Managed-AllViewerExceptHostHeader."
+  }
+
+  assert {
+    condition     = data.aws_cloudfront_response_headers_policy.security_headers.name == "Managed-SecurityHeadersPolicy"
+    error_message = "R78: the response headers policy is looked up as Managed-SecurityHeadersPolicy."
+  }
+
+  assert {
+    condition     = data.aws_cloudfront_cache_policy.caching_disabled.id == null && data.aws_cloudfront_cache_policy.caching_optimized.id == null && data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.id == null
+    error_message = "The mocked provider now gives these lookups an id. Override each with its real id and assert every behaviour's cache_policy_id and origin_request_policy_id by value again (spec flag S44)."
+  }
+}
+
+run "distribution_r78" {
+  command = apply
 
   assert {
     condition     = toset(one(aws_cloudfront_distribution.demo.default_cache_behavior).allowed_methods) == toset(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
@@ -241,11 +253,6 @@ run "distribution_r78" {
   assert {
     condition     = one(aws_cloudfront_distribution.demo.default_cache_behavior).viewer_protocol_policy == "redirect-to-https"
     error_message = "R78: the default behaviour redirects HTTP to HTTPS."
-  }
-
-  assert {
-    condition     = one(aws_cloudfront_distribution.demo.default_cache_behavior).origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-    error_message = "R78: the default behaviour uses Managed-AllViewerExceptHostHeader."
   }
 
   assert {
@@ -264,8 +271,8 @@ run "distribution_r78" {
   }
 
   assert {
-    condition     = one(aws_cloudfront_distribution.demo.ordered_cache_behavior).cache_policy_id == "658327ea-f89d-4fab-a63d-7e88639e58f6"
-    error_message = "R78: /static/* uses Managed-CachingOptimized."
+    condition     = one(aws_cloudfront_distribution.demo.ordered_cache_behavior).response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b31e9d03"
+    error_message = "R78: /static/* uses Managed-SecurityHeadersPolicy."
   }
 
   assert {
