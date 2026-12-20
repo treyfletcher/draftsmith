@@ -1,0 +1,2 @@
+Not a deployment archive: a stand-in whose bytes filebase64sha256() can hash
+when terraform test plans infra/demo (R80 (a)). Never deployed.

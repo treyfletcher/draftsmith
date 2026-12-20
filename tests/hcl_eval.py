@@ -634,6 +634,13 @@ class Evaluator:
             except HclError:
                 return False
             return True
+        if name == "try":
+            for argument in argument_trees:
+                try:
+                    return self.evaluate(argument)
+                except HclError:
+                    continue
+            raise HclError("try: no argument could be evaluated")
         arguments = [self.evaluate(argument) for argument in argument_trees]
         function = FUNCTIONS.get(name)
         if function is None:
@@ -700,9 +707,44 @@ def _lookup(mapping: Any, key: Any, *default: Any) -> Any:
 
 def _one(collection: Any) -> Any:
     _known(collection)
-    if not isinstance(collection, list) or len(collection) > 1:
-        raise HclError("one needs a list of at most one element")
-    return collection[0] if collection else None
+    if not isinstance(collection, list | frozenset) or len(collection) > 1:
+        raise HclError("one needs a list or set of at most one element")
+    return next(iter(collection)) if collection else None
+
+
+def _length(value: Any) -> int:
+    _known(value)
+    if not isinstance(value, str | list | frozenset | Mapping):
+        raise HclError(f"length of {type(value).__name__}")
+    return len(value)
+
+
+def _tolist(value: Any) -> list[Any]:
+    _known(value)
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, frozenset):
+        return sorted(value, key=_tostring)
+    raise HclError(f"tolist of {type(value).__name__}")
+
+
+def _toset(value: Any) -> frozenset[Any]:
+    """A set, as ``frozenset``: a set never equals a list, as in Terraform."""
+    _known(value)
+    if not isinstance(value, list | frozenset):
+        raise HclError(f"toset of {type(value).__name__}")
+    for item in value:
+        _known(item)
+        if not isinstance(item, str | int | float | bool):
+            raise Unsupported("a set of non-primitive values")
+    return frozenset(value)
+
+
+def _keys(mapping: Any) -> list[str]:
+    _known(mapping)
+    if not isinstance(mapping, Mapping):
+        raise HclError("keys needs a map")
+    return sorted(mapping)
 
 
 def _merge(*mappings: Any) -> dict[str, Any]:
@@ -754,7 +796,10 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "endswith": lambda s, suffix: (_strings(s, suffix), s.endswith(suffix))[1],
     "startswith": lambda s, prefix: (_strings(s, prefix), s.startswith(prefix))[1],
     "strcontains": lambda s, part: (_strings(s, part), part in s)[1],
-    "length": lambda value: (_known(value), len(value))[1],
+    "length": _length,
+    "tolist": _tolist,
+    "toset": _toset,
+    "keys": _keys,
     "alltrue": lambda values: all(_bool(value) for value in values),
     "anytrue": lambda values: any(_bool(value) for value in values),
     "floor": _floor,

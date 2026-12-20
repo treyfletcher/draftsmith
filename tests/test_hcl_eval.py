@@ -58,6 +58,15 @@ class TestKnownAnswers:
             ('[for k, v in { a = 1, b = 2 } : "${k}=${v}"]', ["a=1", "b=2"]),
             ('concat(\n  true ? ["A"] : [],\n  false ? [] : ["B"],\n)', ["A", "B"]),
             ("merge({ a = 1 }, {\n  b = 2\n})", {"a": 1, "b": 2}),
+            ('try(regex("^a$", "b"), "fallback")', "fallback"),
+            ('try("first", regex("^a$", "b"))', "first"),
+            ("try(length(null), 0)", 0),
+            ('toset(["b", "a", "b"]) == toset(["a", "b"])', True),
+            ('toset(["a"]) == ["a"]', False),
+            ('tolist(toset(["b", "a"]))', ["a", "b"]),
+            ("keys({ b = 1, a = 2 })", ["a", "b"]),
+            ('one(toset(["x"]))', "x"),
+            ("length(toset([1, 1, 2]))", 2),
             ('join("$", ["user:project", "demo"])', "user:project$demo"),
             ('"x${1 + 1}y"', "x2y"),
             ('"quote \\" and \\\\ backslash"', 'quote " and \\ backslash'),
@@ -98,7 +107,7 @@ class TestKnownAnswers:
     @pytest.mark.parametrize(
         "text",
         [
-            "try(1, 2)",
+            "coalescelist([], [1])",
             "coalesce(null, 1)",
             'upper("a")',
             "{ for k, v in { a = 1 } : k => v }",
@@ -116,6 +125,12 @@ class TestKnownAnswers:
         assert value('can(regex("^a$", "a"))') is True
         with pytest.raises(Unsupported):
             value('can(upper("a"))')
+
+    def test_try_with_no_good_argument_is_an_error_and_passes_unknowns_on(self) -> None:
+        with pytest.raises(HclError):
+            value('try(regex("^a$", "b"), length(null))')
+        with pytest.raises(Unresolved):
+            value("try(length(aws_x.y.list), 0)")
 
     def test_logical_operators_evaluate_both_sides(self) -> None:
         with pytest.raises(HclError):
