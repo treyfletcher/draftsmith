@@ -175,6 +175,24 @@ class TestInventoryR81:
             "acm_certificate_arn",
         }
 
+    @pytest.mark.parametrize(
+        ("name", "reference"),
+        [
+            ("deploy_role_arn", "aws_iam_role.deploy.arn"),
+            ("execution_role_arn", "aws_iam_role.execution.arn"),
+            ("state_bucket", "aws_s3_bucket.state.bucket"),
+            ("origin_access_control_id", "aws_cloudfront_origin_access_control.function.id"),
+        ],
+    )
+    def test_r81_each_output_is_the_value_its_name_says(
+        self, root: Any, name: str, reference: str
+    ) -> None:
+        """``execution_role_arn`` becomes the function's role and
+        ``deploy_role_arn`` the role the pipeline assumes: the two exchanged
+        would run the demo's code with the pipeline's permissions."""
+        value = evaluator(root).evaluate(root.outputs[name].attributes["value"])
+        assert value == Ref(reference)
+
     @pytest.mark.parametrize("stage", list(STAGES))
     def test_r90_the_certificate_output_is_empty_exactly_without_a_hostname(
         self, root: Any, stage: str
@@ -335,6 +353,21 @@ class TestCertificateAndDnsR90:
         assert certificate.children("validation_option") == []
         validation = root.resource("aws_acm_certificate_validation.demo")
         assert ev.evaluate(validation.attributes["provider"]) == Ref("aws.us_east_1")
+
+    def test_r90_issuance_waits_on_the_validation_record(self, root: Any) -> None:
+        """R90 (b): "creates the validation record in the zone and waits for
+        issuance" — the waiting resource must name this certificate and this
+        record, or apply returns before the certificate can be used."""
+        validation = root.resource("aws_acm_certificate_validation.demo")
+        ev = evaluator(root, **STAGES["first-application-hostname"])
+        assert ev.evaluate(validation.attributes["certificate_arn"]) == Ref(
+            "aws_acm_certificate.demo[0].arn"
+        )
+        assert ev.evaluate(validation.attributes["validation_record_fqdns"]) == [
+            Ref("aws_route53_record.certificate_validation[0].fqdn")
+        ]
+        output = root.outputs["acm_certificate_arn"].attributes["value"]
+        assert ev.evaluate(output) == Ref("aws_acm_certificate_validation.demo[0].certificate_arn")
 
     def test_r90_the_us_east_1_provider_is_pinned_to_that_region(self, root: Any) -> None:
         providers = {

@@ -208,6 +208,31 @@ class TestIamTfAgreesWithTheRuleR81:
         assert kept != render_deploy(context)
         assert iam_tf_documents(context)["deploy"] != kept
 
+    @pytest.mark.parametrize("create", [True, False], ids=["created", "looked-up"])
+    def test_r81_r82_the_trust_names_whichever_provider_the_stage_has(self, create: bool) -> None:
+        """An account holds one GitHub OIDC provider: it is created, or an
+        existing one is looked up (R81). The trust policy must name the one
+        that exists in either case."""
+        created = "arn:aws:iam::123456789012:oidc-provider/created"
+        found = "arn:aws:iam::123456789012:oidc-provider/looked-up"
+        root = read_root(BOOTSTRAP)
+        evaluator = root_evaluator(
+            root,
+            {
+                "github_oidc_subjects": SUBJECTS,
+                "demo_budget_amount": 5,
+                "budget_alert_email": "owner@example.com",
+                "create_oidc_provider": create,
+            },
+            aws_iam_openid_connect_provider={"github": [{"arn": created}] if create else []},
+            data={
+                "aws_iam_openid_connect_provider": {"github": [] if create else [{"arn": found}]}
+            },
+        )
+        role = root.resource("aws_iam_role.deploy")
+        trust = json.loads(evaluator.evaluate(role.attributes["assume_role_policy"]))
+        assert trust["Statement"][0]["Principal"] == {"Federated": created if create else found}
+
     def test_r82_maximum_session_duration_is_one_hour(self) -> None:
         assert iam_tf_documents(Context())["max_session"] == 3600
 

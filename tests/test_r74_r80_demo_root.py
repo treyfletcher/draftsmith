@@ -199,6 +199,8 @@ VALIDATIONS = [
     ("log_retention_days", 14, {}, True),
     ("log_retention_days", 2, {}, False),
     ("log_retention_days", 0, {}, False),
+    *(("log_retention_days", days, {}, True) for days in (1, 3, 5, 7, 30)),
+    *(("log_retention_days", days, {}, False) for days in (60, 90, 365, 3653, -1, 14.5)),
     ("name_prefix", "draftsmith-demo", {}, True),
     ("name_prefix", "Draftsmith", {}, False),
     ("name_prefix", "ab", {}, False),
@@ -549,7 +551,28 @@ class TestDistributionR78:
         assert custom == []
 
 
+OUTPUT_REFERENCES = {
+    "distribution_id": "aws_cloudfront_distribution.demo.id",
+    "distribution_arn": "aws_cloudfront_distribution.demo.arn",
+    "distribution_domain_name": "aws_cloudfront_distribution.demo.domain_name",
+    "function_name": "aws_lambda_function.demo.function_name",
+    "function_url": "aws_lambda_function_url.demo.function_url",
+    "table_name": "aws_dynamodb_table.sessions.name",
+    "log_group_name": "aws_cloudwatch_log_group.function.name",
+}
+
+
 class TestOutputs:
+    @pytest.mark.parametrize("name", sorted(OUTPUT_REFERENCES))
+    def test_r74_each_output_is_the_value_its_name_says(self, root: Any, name: str) -> None:
+        """The outputs are the interface increment 8 deploys and checks
+        through (the bootstrap is pinned to ``distribution_id``, R92)."""
+        value = evaluator(root).evaluate(root.outputs[name].attributes["value"])
+        assert value == Ref(OUTPUT_REFERENCES[name])
+
+    def test_r74_every_output_is_accounted_for(self, root: Any) -> None:
+        assert set(root.outputs) == set(OUTPUT_REFERENCES) | {"demo_url"}
+
     def test_r74_demo_url_follows_the_custom_domain(self, root: Any) -> None:
         output = root.outputs["demo_url"]
         with_domain = evaluator(

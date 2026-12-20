@@ -403,6 +403,10 @@ PASSING = {
     "gitlike-name-in-file": put("pkg/digit.py"),
     "pem-in-name-only": put("pkg/pemfile.py"),
     "uppercase-pem": put("pkg/README.PEM.txt"),
+    # V3 is about draftsmith's two adapters, not about any module of that name
+    "another-packages-bedrock-adapter": put("llmkit/adapters/bedrock.py"),
+    "another-packages-anthropic-adapter": put("llmkit/adapters/anthropic.py"),
+    "a-module-named-like-the-sdk": put("llmkit/anthropic.py"),
 }
 
 
@@ -414,6 +418,19 @@ class TestLegitimateClosureContentPasses:
         members = compliant_members(source)
         PASSING[case](members)
         assert violations(verifier, tmp_path, source, members) == []
+
+    def test_r72_directory_entries_are_not_files(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """Archives written by ``zip -r`` carry an entry per directory. They
+        are not files of the package (V2) and hold no bytes to judge."""
+        directories = ("draftsmith/", "draftsmith/web/", "draftsmith/web/static/", "boto3/docs/")
+        archive = write_zip(
+            tmp_path / "with-directories.zip", compliant_members(source), directories=directories
+        )
+        with zipfile.ZipFile(archive) as opened:
+            assert sum(info.is_dir() for info in opened.infolist()) == len(directories)
+        assert verifier.static_violations(archive, source) == []
 
     def test_ac27_a_root_docs_member_fails_where_boto3_docs_passes(
         self, verifier: ModuleType, tmp_path: Path, source: Path
@@ -1281,6 +1298,95 @@ class TestBuilderR71:
         output = tmp_path / "built.zip"
         builder.write_archive(entries, output)
         assert verifier.static_violations(output, source) == []
+
+
+class TestBuildR71:
+    """``build()`` itself, with pip replaced by a stand-in that "installs"
+    whatever a test says. The real install needs PyPI and runs in CI; what
+    the function does around it — which command it runs, what it refuses,
+    what it writes — is decided here."""
+
+    INSTALLED: ClassVar[dict[str, bytes]] = {
+        "botocore/__init__.py": b"",
+        "botocore/cacert.pem": CA_BUNDLE.encode("ascii"),
+        "mangum/__init__.py": b"",
+        "mangum/__pycache__/__init__.cpython-312.pyc": b"\x00",
+        "bin/uvicorn": b"#!/usr/bin/python\n",
+    }
+
+    @pytest.fixture()
+    def pip(self, builder: ModuleType, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+        state: dict[str, Any] = {"returncode": 0, "files": dict(self.INSTALLED), "commands": []}
+
+        def run(command: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+            state["commands"].append(list(command))
+            target = Path(command[command.index("--target") + 1])
+            if state["returncode"] == 0:
+                for name, data in state["files"].items():
+                    (target / name).parent.mkdir(parents=True, exist_ok=True)
+                    (target / name).write_bytes(data)
+            return subprocess.CompletedProcess(command, state["returncode"])
+
+        monkeypatch.setattr(builder.subprocess, "run", run)
+        return state
+
+    def test_r71_build_installs_from_the_lock_and_writes_a_verifiable_archive(
+        self, builder: ModuleType, verifier: ModuleType, tmp_path: Path, pip: dict[str, Any]
+    ) -> None:
+        output = tmp_path / "out" / "draftsmith-lambda.zip"
+        count = builder.build(output)
+        (command,) = pip["commands"]
+        target = Path(command[command.index("--target") + 1])
+        assert command == builder.pip_install_command(LOCK, target)
+        assert not target.exists(), "the scratch install directory is removed"
+        with zipfile.ZipFile(output) as archive:
+            names = archive.namelist()
+            entry = archive.read("lambda_handler.py")
+        assert count == len(names)
+        assert entry == (HOSTING_DIR / "lambda_handler.py").read_bytes()
+        assert {"botocore/__init__.py", "botocore/cacert.pem", "mangum/__init__.py"} <= set(names)
+        assert not [name for name in names if name.startswith("bin/") or name.endswith(".pyc")]
+        assert verifier.static_violations(output, REPO_ROOT) == []
+
+    def test_r71_a_failed_install_stops_the_build_and_writes_nothing(
+        self, builder: ModuleType, tmp_path: Path, pip: dict[str, Any]
+    ) -> None:
+        pip["returncode"] = 1
+        output = tmp_path / "draftsmith-lambda.zip"
+        with pytest.raises(builder.BuildError):
+            builder.build(output)
+        assert not output.exists()
+
+    @pytest.mark.parametrize("shadow", ["draftsmith/extra.py", "lambda_handler.py"])
+    def test_r71_a_dependency_that_shadows_the_package_stops_the_build(
+        self, builder: ModuleType, tmp_path: Path, pip: dict[str, Any], shadow: str
+    ) -> None:
+        pip["files"][shadow] = b"SHADOW = True\n"
+        output = tmp_path / "draftsmith-lambda.zip"
+        with pytest.raises(builder.BuildError):
+            builder.build(output)
+        assert not output.exists()
+
+    def test_r71_the_script_exits_1_when_the_build_fails_and_0_when_it_wrote_the_archive(
+        self,
+        builder: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        pip: dict[str, Any],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        output = tmp_path / "dist" / "draftsmith-lambda.zip"
+        monkeypatch.setattr(builder, "OUTPUT", output)
+        monkeypatch.setattr(builder, "REPO_ROOT", tmp_path)
+        original = builder.build
+        monkeypatch.setattr(builder, "build", lambda: original(output))
+        pip["returncode"] = 1
+        assert builder.main() == 1
+        assert "pip install from the lock failed" in capsys.readouterr().err
+        assert not output.exists()
+        pip["returncode"] = 0
+        assert builder.main() == 0
+        assert output.is_file() and "dist/draftsmith-lambda.zip" in capsys.readouterr().out
 
 
 def test_r72_ca_bundle_rule_on_a_bundle_read_from_bytes() -> None:
