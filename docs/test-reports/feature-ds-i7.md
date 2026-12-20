@@ -4,10 +4,21 @@ Tester: tester-agent (second session; the increment was started by an earlier
 tester session that was stopped part-way)
 Date: 2026-12-20
 Spec: `docs/specs/draftsmith-hosted-demo.md` (APPROVED, with its Amendments
-through the fifth set of 2026-12-19)
+through the sixth set of 2026-12-20)
 Scope: increment 7 only — AC27, AC28, AC29, AC34 and AC36 over R70–R85 and
 R90–R92. Nothing was written for increment 8.
 
+**Follow-up (2026-12-20).** The PM ruled on BUG-13 to BUG-15 and S44 to S48
+(`f359206`: a new rule V0, V2–V4, V6 and V7 amended, R80 (a), (c) and a new
+(e), AC27, AC28 and AC36 amended, AC36's `docs/HOSTED.md` sentence moved to
+AC33) and the coder implemented the rulings (`68f6f4a`, `5bf9256`, `7198a0d`,
+`d395ffd`, `9b4f6a5`, `435e7ea`, `195020a`). **All three bugs are fixed** and
+their eight strict expected-failures are plain tests; the zero-known-bugs test
+passes unedited. New coverage for the amended criteria, the coder's three
+departures from the ruling (A-n13 to A-n15, all accepted, one with a flag),
+26 more mutants and three new flags (S49–S51) are below. Where the first
+pass's text says something the follow-up changed, the text says so in place;
+the first pass's summary is kept for the record.
 **Terraform has not run.** HashiCorp's release host and the provider registry
 are blocked from the sandbox this was written in, so there is no `terraform`
 binary here. Nothing in `infra/demo`, `infra/bootstrap` or
@@ -28,16 +39,46 @@ would have compared null with a UUID. The files are corrected; R80 (a)'s
 is flagged as S44. Read from the public sources at the pinned tags, not
 executed.
 
-**Three bugs are open, all in `hosting/verify_package.py`:** BUG-13 and BUG-14
-(low; found by the earlier session, reproduced) and BUG-15 (medium; new): an
-archive member spelled `./draftsmith/…` is neither compared with the working
-tree nor reported, and extracts over the member that was. On the real built
-archive with a replaced `draftsmith/__init__.py` appended under that spelling,
-the verifier prints `V1-V7 hold` and exits 0.
+**Three bugs were found in `hosting/verify_package.py`, and all three are
+fixed:** BUG-13 and BUG-14 (low; found by the earlier session) and BUG-15
+(medium): an archive member spelled `./draftsmith/…` was neither compared with
+the working tree nor reported, and extracted over the member that was. On the
+real built archive with a replaced `draftsmith/__init__.py` appended under
+that spelling, the verifier printed `V1-V7 hold` and exited 0; it now reports
+V0, V2 and V7 and exits 1.
 
 ## Result summary
 
-At the branch head (`77402a6` before this report's commit):
+**At the branch head after the follow-up (`a6a3797` before this report's
+update):**
+
+- **Offline (`tests/`), identical on Python 3.11.18, 3.12.3 and 3.13.18, with
+  CI's seven credential variables and the sandbox's `AWS_CA_BUNDLE` and
+  `ANTHROPIC_BASE_URL` unset: 5,225 passed, 6 skipped, 4 deselected, 0 failed,
+  0 xfailed (5,235 collected).** The same on 3.13 as the sandbox is. Neither
+  SDK is installed. No strict expected-failure names a bug; the zero-known-bugs
+  test passes unedited (S37's rule for the merged head).
+- **1,135 increment-7 tests** in the eight modules (1,027 at the first pass,
+  108 added in the follow-up).
+- **Browser: 74 passed**, untouched.
+- `ruff check .` clean; `mypy` clean (38 files); the `package` job's
+  `mypy --strict hosting/build_package.py hosting/verify_package.py` clean.
+- **The verifier on the real archive**, under CPython 3.12.3: `dist/draftsmith-lambda.zip`
+  as built → `verify_package: V0-V7 hold`, exit 0. The same archive with
+  `./draftsmith/__init__.py` (changed) and `./draftsmith/extra_module.py`
+  appended (AC27's BUG-15 case) → `V0` for each, `V2` for each,
+  `V7: refusing to extract an archive that breaks V0`, exit 1. By hand, in a
+  scratch copy; the suite holds the synthetic equivalent.
+- **Mutation:** 208 mutants and controls re-run at `a6a3797`: 202 killed, the
+  six cosmetic controls survive. Of the 24 new mutants of the changed verifier
+  code, one survived and was closed (M190). Five old mutants whose target code
+  the fixes rewrote were re-spelled for the new code (M16, M23, M24, M120,
+  M136); all killed.
+- In the follow-up I edited only `tests/`, `docs/CASE-STUDY.md` (the count)
+  and this report; `git diff 195020a --stat` lists nothing else. Every
+  follow-up commit that moved the count changed it (S43).
+
+**At the end of the first pass (`77402a6`), kept for the record:**
 
 - **Offline (`tests/`), identical on Python 3.11.18, 3.12.3 and 3.13.18:
   5,108 passed, 1 failed, 6 skipped, 4 deselected, 8 xfailed (5,127
@@ -228,10 +269,15 @@ job fails; none can make it pass wrongly.
 | AC27, the lock (R70) | Every logical line is `name==version` with at least one distinct `--hash=sha256:`, names sorted and unique; at least the five direct dependencies, each within its specifier; the closure taken literally (`uvicorn`, `click`, `h11`); no `anthropic`, development tool or `certifi`; no VCS, URL, path or index option; the header records the command. The reader rejects seven bad entries; the name check and the text scan each fire on samples (and ignore comments). | `TestLockR70` | PASS |
 | AC27, the builder (R71) | The one pip command (`--require-hashes --no-deps --only-binary=:all:`, platform, implementation, 3.12, the committed lock). `build()` with pip replaced: runs exactly that command, writes an archive with the entry module that passes the verifier's static rules, raises and writes nothing on a failed install or a shadowing dependency; the script's exit status follows. Entries omit adapters and bytecode; builder and verifier agree on the working tree; the archive is deterministic. | `TestBuilderR71`, `TestBuildR71` | PASS |
 | AC27, "the `package` job builds, verifies, is blocking, runs the two-file strict mypy step" (R73) | The job's steps are executed against stub programs: mypy on both scripts, then build, then verify on the path the builder writes, in that order; the job fails when any of them fails; Python 3.12 on x86_64 Linux; not conditional, not `continue-on-error`. 21 broken samples of the job fail the guard (commented-out, swallowed, `set +e`, another file, one script, not strict, 3.11, arm, non-blocking, removed, and seven that arrive through configuration). The step's real command passes as committed and fails on a planted error in either script. | `test_infra_package_ci_wiring.py::TestPackageJobR73`, `TestTheTypeCheckStepCanFailR73`, `TestTheHarness` | PASS |
-| AC27, "fails if … the one exemption can carry a key" | Above. **And BUG-15:** package content *can* be replaced unnoticed under a `./` spelling. | `TestVerifierHoles` | **3 xfail (BUG-15)**, 2 + 3 xfail (BUG-13, BUG-14) |
+| AC27, "fails if … the one exemption can carry a key" | Above. BUG-13, BUG-14 and BUG-15's cases (2, 3 and 3) and their controls, plain tests since `8c8b1c5`; BUG-15's now requires V0 as well as V2. | `TestVerifierHoles` | PASS (first pass: 8 strict xfail) |
+| AC27 (2026-12-20), V0 | Each of the nine malformed spellings (`./draftsmith/x.py`, `draftsmith/./x.py`, `draftsmith//x.py`, `draftsmith/../x.py`, `/abs.py`, `pkg\x.py`, `C:x.py`, `pkg/x/./`, `pkg/x//`) reported with its exact V0 line, while the same content under its canonical spelling passes every static rule. A stored NUL (which `zipfile` hides in `filename`) is reported, and counted as a repeat of the name it reads as (A-n13). Two files, a file and a directory, two directories, a symbolic link and a second `draftsmith/__init__.py` each give exactly one V0 line; the canonical counterparts, and members without a Unix mode, pass. A name and a mode or size that disagree about being a directory are refused (A-n13). V0 and V4 reported together. V7 extracts nothing V0 refused. | `TestV0WellFormedNames` | PASS |
+| AC27 (2026-12-20), BUG-15 on the real archive | The working tree packaged, passing, with the two dotted members appended: exactly four lines, V0 and V2 for each. The real archive: by hand (summary). | `test_ac27_bug15_the_package_with_the_two_dotted_members_appended_is_rejected` | PASS; real archive by hand |
+| AC27 (2026-12-20), V2–V4, V6, V7 | V2 selects by first component (a vendored `vendored/draftsmith/x.py` passes). Empty directory entries `tests/`, `.git/`, `Tests/`, `pkg/.ENV/` fail V4; `boto3/docs/`, `anyio/tests/` pass. `pkg/KEY.PEM`, `pkg/.ENV`, `prod.TFVARS`, `Docs/x.md` and seven more fail V4; `botocore/CACERT.PEM` and `Botocore/cacert.pem`, holding the bundle that passes at the exempt path, are ordinary PEM files. V3 names a `bedrock/` package, an `anthropic/` entry alone, a `bedrock/` entry, a nested module; the adapter's bytecode under `adapters/__pycache__/` is named and seven names of the same shape are not (A-n14). V6 on ten name/header pairs, AC27's five among them. A V7 report missing any of its six keys is a violation naming it. | `TestRulesAsAmendedOn20261220`, `TestLegitimateClosureContentPasses` | PASS |
 | **AC28** (R80 (a), (b)), "format, validate and every run pass, the passed-run count equals the number of run blocks, each negative run fails for the stated variable" | — | CI `infra` job | **NOT RUN. CI only.** |
 | AC28, the test files, offline | Two files, 16 runs, each mocking the provider and configuring no real one. Every assertion of the eight `apply` runs holds against the root; each of the seven negative runs breaks exactly the variable it expects (concurrency 0 and 11, read and write throughput 101, domain without certificate, certificate without domain, certificate outside us-east-1) and the control breaks none; the runs read every attribute R80 (a) lists except the two S44 concerns; overrides touch only computed, unconfigured attributes; the job's `awk` count equals the parsed runs (and a sample shows an indented run is missed by `awk`); every run asserts or expects something. Seven changes to the root each fail a run. | `test_r80_terraform_tests.py` | PASS (offline model) |
-| AC28, "each behaviour's cache policy" in the runs | Not assertable under a mocked provider (S44). Pinned as tests: with the default behaviour pointed at the caching policy every mocked run still holds; the offline reference check names the wrong policy on the same root; in the world where the ids are supplied the premise run fails. | `TestWhatTheMockCannotShowS44` | **Offline only** |
+| AC28, "each behaviour's cache policy" in the runs | Not assertable under a mocked provider; R80 (a) amended accordingly (S44, option (a)). Pinned as tests: with the default behaviour pointed at the caching policy every mocked run still holds; in the world where the ids are supplied the premise run fails. | `TestWhatTheMockCannotShowS44` | PASS (as ruled) |
+| AC28 (2026-12-20), R80 (c): the policy wiring | `behaviour_policy_problems` reads which lookup each behaviour's three policies name and what each lookup asks for; it passes the root and fails on six rewired copies — **the default behaviour pointed at the caching policy**, the static one at the non-caching one, each lookup asking for the wrong name, a literal id, the lookup's `arn`. | `TestBehaviourPoliciesR80c` | PASS |
+| AC28 (2026-12-20), R80 (e) | One row per item of R80 (e) as written, each run on its sample through the judgement that enforces it (19 rows), and a control that the same judgements pass the repository. | `TestEachR80eProhibitionFailsOnASample` | PASS |
 | AC28, the `infra` job (R80 (b)) | Steps executed against a stub `terraform`: `fmt -check -recursive infra`; `init -backend=false -lockfile=readonly` and `validate` in both roots; `test` in `infra/demo` with no extra argument; fails when any call fails, when zero or one fewer runs pass, when `test` exits non-zero, with no test file, no run block, indented runs, or any of four AWS credential variables set; one exact Terraform version within the roots' constraint. 26 broken samples fail the guard; eight workflow-wide ones must fail both guards. | `TestInfraJobR80` | PASS |
 | AC28, "the resource inventory is exactly R74's, an added resource of any type fails" | Exactly the seven resources and four managed-policy lookups by name; eight added blocks (IAM role, origin access control, record, certificate, bucket, policy document, module, import) fail; so do a `*.tf.json`, an override file, automatic variables files and an unexpected directory (seven file samples per root); no `count`/`for_each` on the seven. | `test_r74_r80_demo_root.py::TestLayoutR74`; `test_r74_r92_absences.py` | PASS |
 | AC28, "`authorization_type = "NONE"` or a `"*"` principal is rejected by the same scan" | The scan passes the real root's text and rejects five samples appended to it (both spellings of each, and one inside a comment). | `TestOnlyThroughCloudFrontR77` | PASS |
@@ -245,7 +291,7 @@ job fails; none can make it pass wrongly.
 | AC34, "rendering follows R81's rule … and `iam.tf` is read to show it drops the same Sids" | `iam.tf`'s own `templatefile`, dropped-Sid list and `merge` are evaluated in the four stages and give exactly the document the rule gives, and the same dropped list; a control shows a different drop rule would differ. Placeholders are bare identifiers, each inside a JSON string but the one array; no directive, no escape; every statement has a Sid. | `TestIamTfAgreesWithTheRuleR81`, `TestTemplatesR81`, `TestRenderingRefusesWhatR81DoesNotDescribe` | PASS |
 | AC34, "the second application's tag check is present with and without a custom hostname" | Both postconditions evaluated in the pinned and pinned-hostname stages: a distribution without the tag, with another value, or with `Project` is refused in both; with a hostname it must list it. The lookup is by the given id; its `count` is 1 exactly when pinned. `ignore_changes` on the deploy policy (which would leave the unpinned document in place) is refused. | `TestDistributionLookupR92`; `TestNothingIsLeftAsItWas` | PASS |
 | **AC36** (R85, R91), offline | Every provider of both roots tags `project` from `name_prefix` (two prefixes); the two defaults are equal and share one validation. The tag reaches every resource: each resource's provider is one the root configures, none replaces the tag or sets `tags_all`, none of the nine R91 names is missing (11 broken copies; an added tag passes). The budget: monthly cost, named for the prefix, `TagKeyValue` = `user:project$<prefix>` for two prefixes, three notifications. Amount and address have no default and are non-nullable; the amount follows the variable. The scan for a committed amount or address passes the tracked files and fails on six samples (variables files, a workflow `TF_VAR_`, a local) and on four literal amounts in the budget. No credential, account id or address under `infra/`, `hosting/`, `.github/` (7 samples). Activation of the tag only at the second application. | `TestDefaultTagsR91`, `TestTagsReachEveryResourceR91`, `TestBudgetR85`, `TestNoCommittedBudgetValuesAC36`, `TestNothingCommittedIsACredentialOrAnIdentity` | PASS |
-| AC36, "Given `docs/HOSTED.md` …" | — | — | **UNTESTABLE in increment 7**: the document is increment 8's (T27, R88). S47. |
+| AC36 (2026-12-20), "exactly `{project = …}`" | The ratified reading: a provider with a second default tag is a break of `tag_problems` (it was a passing control in the first pass) and of the inherited exact-equality test. The `docs/HOSTED.md` sentence moved to AC33 (increment 8). | `TestTagsReachEveryResourceR91`, `TestDefaultTagsR91` | PASS |
 
 ## Untestable in this increment, and why
 
@@ -253,15 +299,21 @@ job fails; none can make it pass wrongly.
 - **AC27, V7 on the real archive, in CI.** The build needs PyPI. Run by hand
   here on the coder's archive (summary).
 - **R80 (a), each behaviour's cache policy, in the runs.** Not expressible
-  under a mocked provider (S44). Covered offline by reference.
-- **AC36, the `docs/HOSTED.md` sentence.** The file belongs to increment 8.
+  under a mocked provider; ruled out of R80 (a) on 2026-12-20 (S44) and
+  asserted under R80 (c).
+- (First pass: AC36's `docs/HOSTED.md` sentence. Moved to AC33 on 2026-12-20.)
 - **R70, "the resolved closure … the exact command that regenerates it".** The
   command was not re-run (`uv`, and the index as of the recorded date). The
   built archive's metadata is consistent with a complete closure (summary).
 
 ## Bugs found
 
-### BUG-15 — V2 neither compares nor reports a package file spelled `./draftsmith/…` — OPEN
+### BUG-15 — V2 neither compares nor reports a package file spelled `./draftsmith/…` — FIXED
+
+**Fixed in `68f6f4a`** (V0, the S45 rule, ruled 2026-12-20; V2 selects by
+first component). The three cases below are plain tests since `8c8b1c5` and
+now require V0 as well as V2. Re-checked on the real archive with the two
+members appended: V0 ×2, V2 ×2, V7 refuses to extract, exit 1.
 
 - **Requirement:** R72 V2 ("every file under the working tree's `draftsmith/`
   … is present and byte-identical, and the archive's `draftsmith/` contains no
@@ -292,13 +344,16 @@ job fails; none can make it pass wrongly.
   `./pkg/.env` are still reported (tested).
 - **Marked by:**
   `tests/test_r70_r73_package.py::TestVerifierHoles::test_bug15_v2_sees_a_package_file_spelled_with_a_leading_dot_slash`
-  (3 cases, strict xfail), with the control
+  (3 cases; strict xfail until `8c8b1c5`), with the control
   `test_bug15_control_the_plain_spelling_is_seen_and_the_dotted_one_lands_in_the_package`.
 - **Suggested shape of a fix** (the coder's to decide): refuse, before any
   rule, a member whose name is not its own canonical relative form, and a
   name that occurs twice (S45).
 
-### BUG-13 — V3 does not name an adapter that is a package — OPEN (found by the earlier session; reproduced)
+### BUG-13 — V3 does not name an adapter that is a package — FIXED (found by the earlier session)
+
+**Fixed in `5bf9256`** (V3 reads the third component, file or directory
+entry; ruled 2026-12-20). Plain tests since `8c8b1c5`.
 
 - **Requirement:** R72 V3 ("neither omitted adapter module is present").
 - **Severity:** low. The archive is still rejected, by V2 (`not in the
@@ -312,9 +367,12 @@ job fails; none can make it pass wrongly.
 - **Expected:** a `V3:` line. **Actual:** none — V3 compares the file's stem
   (`__init__`) with `bedrock`.
 - **Marked by:** `TestVerifierHoles::test_bug13_v3_names_an_adapter_package`
-  (2 cases, strict xfail), with a control.
+  (2 cases; strict xfail until `8c8b1c5`), with a control.
 
-### BUG-14 — V6 does not check the tag of an extension module whose name begins `lib` — OPEN (found by the earlier session; reproduced)
+### BUG-14 — V6 does not check the tag of an extension module whose name begins `lib` — FIXED (found by the earlier session)
+
+**Fixed in `d395ffd`** (a tagged `.so` is an extension module whatever its
+name; ruled 2026-12-20). Plain tests since `8c8b1c5`.
 
 - **Requirement:** R72 V6 ("every compiled extension module is built for
   CPython 3.12 (or the stable ABI) on x86_64 Linux").
@@ -327,7 +385,7 @@ job fails; none can make it pass wrongly.
   beginning `lib` from the tag check (the ELF check still applies).
 - **Marked by:**
   `TestVerifierHoles::test_bug14_v6_checks_the_tag_of_a_lib_named_extension`
-  (3 cases, strict xfail), with a control.
+  (3 cases; strict xfail until `8c8b1c5`), with a control.
 
 ## Mutation check
 
@@ -542,7 +600,60 @@ record TTLs; `evaluate_target_health`; variable `type`s).
 | M177 | R84 | the execution policy is rendered from the deploy template | `infra/bootstrap/iam.tf` | killed | `test_ac34_iam_tf_renders_the_deploy_policy_exactly_as_r81_says[first-application]` |
 | M178 | R71 | the archive's members are written in input order, not sorted | `hosting/build_package.py` | killed | `test_r71_the_archive_is_deterministic` |
 
+### Follow-up: the changed verifier code (2026-12-20)
+
+24 mutants of the code `68f6f4a` to `9b4f6a5` changed — at least two per
+changed rule (V0 ten, V2 two, V3 three, V4 three, V6 three, V7 three),
+including every one the coordinator named — and two cosmetic controls. All
+were run against the eight increment-7 modules at `4c472b1`. **23 killed; one
+survived** (M190: V2 selecting any member with a `draftsmith` component at
+any depth — no test put such a directory inside another package). Closed in
+`a6a3797` with a legitimate-content case, `vendored/draftsmith/x.py`, which
+must pass. The full set of 208 was then re-run at `a6a3797`: 202 killed, the
+six controls survive. Five first-pass mutants (M16, M23, M24, M120, M136)
+named code the fixes rewrote; they were re-spelled as the same mutation of the
+new code and are killed. The table above keeps the first pass's "first test to
+fail".
+
+| # | Req | Mutant (one change) | File | Result | First test to fail |
+| --- | --- | --- | --- | --- | --- |
+| M179 | R72 V0 | V0 judges `filename` instead of `orig_filename` (a NUL is hidden) | `hosting/verify_package.py` | killed | `test_ac27_v0_judges_the_stored_name_so_a_nul_is_seen` |
+| M180 | R72 V0 | V0 counts repeats on the stored name instead of the extracted one | `hosting/verify_package.py` | killed | `test_ac27_v0_counts_a_nul_name_with_the_name_it_reads_as` |
+| M181 | R72 V0 | V0 no longer reports repeated paths | `hosting/verify_package.py` | killed | `test_ac27_v0_counts_a_nul_name_with_the_name_it_reads_as` |
+| M182 | R72 V0 | a file and a directory no longer share a path (trailing / kept) | `hosting/verify_package.py` | killed | `test_ac27_v0_rejects_repeats_and_symbolic_links[file-and-directory]` |
+| M183 | R72 V0 | V0 allows symbolic links | `hosting/verify_package.py` | killed | `test_ac27_v0_rejects_repeats_and_symbolic_links[symlink]` |
+| M184 | R72 V0 | V0 allows `.` components | `hosting/verify_package.py` | killed | `test_bug15_v2_sees_a_package_file_spelled_with_a_leading_dot_slash[extra-file]` |
+| M185 | R72 V0 | V0 allows a backslash | `hosting/verify_package.py` | killed | `test_ac27_v0_rejects_each_malformed_spelling_and_passes_the_canonical_one[backslash]` |
+| M186 | R72 V0 | V0 no longer checks the mode against the trailing slash | `hosting/verify_package.py` | killed | `test_ac27_v0_a_directory_entry_is_what_its_name_and_its_mode_agree_on[slash-but-file-mode]` |
+| M187 | R72 V0 | static_violations no longer runs V0 | `hosting/verify_package.py` | killed | `test_bug15_v2_sees_a_package_file_spelled_with_a_leading_dot_slash[extra-file]` |
+| M188 | R72 V0/V7 | V7 extracts an archive that breaks V0 | `hosting/verify_package.py` | killed | `test_r72_v7_extracts_nothing_v0_refused` |
+| M189 | R72 V2 | V2 back to `startswith('draftsmith/')` | `hosting/verify_package.py` | killed | `test_bug15_v2_sees_a_package_file_spelled_with_a_leading_dot_slash[extra-file]` |
+| M190 | R72 V2 | V2 selects any member with a `draftsmith` component at any depth | `hosting/verify_package.py` | **survived**, then killed | `test_ac27_legitimate_content_passes[a-draftsmith-directory-inside-another-package]` |
+| M191 | R72 V3 | V3 back to the file's stem (`path.name`) | `hosting/verify_package.py` | killed | `test_bug13_v3_names_an_adapter_package[draftsmith/adapters/bedrock/__init__.py]` |
+| M192 | R72 V3 | V3 drops the adapters/__pycache__ clause (A-n14) | `hosting/verify_package.py` | killed | `test_ac27_the_violating_archive_fails_naming_its_rule[adapter-bytecode]` |
+| M193 | R72 V3 | V3 judges files only, not directory entries | `hosting/verify_package.py` | killed | `test_ac27_v3_names_an_adapter_in_any_form[anthropic-directory-entry]` |
+| M194 | R72 V4 | V4 case-sensitive again | `hosting/verify_package.py` | killed | `test_ac27_v4_judges_empty_directory_entries[Tests]` |
+| M195 | R72 V4 | V4's exemption matched case-insensitively | `hosting/verify_package.py` | killed | `test_ac27_v4_is_case_insensitive_and_the_exemption_is_exact[botocore/CACERT.PEM-PEM` |
+| M196 | R72 V4 | V4 judges files only, not directory entries | `hosting/verify_package.py` | killed | `test_ac27_v4_judges_empty_directory_entries[tests]` |
+| M197 | R72 V6 | V6 restores the lib* exemption for tagged names | `hosting/verify_package.py` | killed | `test_bug14_v6_checks_the_tag_of_a_lib_named_extension[pkg/libfast.cpython-311-x86_64-linux-gnu.so]` |
+| M198 | R72 V6 | V6 no longer treats a pypy tag as an extension tag | `hosting/verify_package.py` | killed | `test_ac27_v6_judges_every_tagged_extension_by_its_tag[pkg/libfast.pypy310-pp73-x86_64-linux-gnu.so-\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00>\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00-False]` |
+| M199 | R72 V6 | V6 accepts an untagged non-library shared object | `hosting/verify_package.py` | killed | `test_ac27_the_violating_archive_fails_naming_its_rule[extension-untagged]` |
+| M200 | R72 V7 | V7 treats missing evidence as passing | `hosting/verify_package.py` | killed | `test_ac27_v7_a_report_missing_any_evidence_is_a_violation[sys_path]` |
+| M201 | R72 V7 | V7 no longer requires `loaded_from` | `hosting/verify_package.py` | killed | `test_ac27_v7_a_report_missing_any_evidence_is_a_violation[loaded_from]` |
+| M202 | R72 V7 | V7 no longer requires `sys_path` | `hosting/verify_package.py` | killed | `test_ac27_v7_a_report_missing_any_evidence_is_a_violation[sys_path]` |
+| C05 | - | CONTROL: V0's empty-name branch reworded | `hosting/verify_package.py` | survived (as it must) | — |
+| C06 | - | CONTROL: V0 counts repeats with a Counter-like loop written differently | `hosting/verify_package.py` | survived (as it must) | — |
+
 ## Spec flags for the PM
+
+**Rulings (2026-12-20, `f359206`):** S44 — option (a): R80 (a) no longer asks
+the runs for the cache and origin-request policies; R80 (c) asserts them from
+the configuration (`TestBehaviourPoliciesR80c`). S45 — adopted as V0
+(`TestV0WellFormedNames`). S46 — V4 case-insensitive, the exemption exact
+(`TestRulesAsAmendedOn20261220`). S47 — the sentence moved to AC33. S48 —
+ratified as R80 (e) (`TestEachR80eProhibitionFailsOnASample`); AC36 also
+ratifies exact default tags. The first-pass texts follow, unchanged.
+
 
 **S44 — R80 (a) asks the mocked runs for something a mocked provider cannot
 show.** R80 (a) lists "each behaviour's cache policy" among what the
@@ -604,8 +715,99 @@ and any step key but `name`, `uses`, `with`, `run`; a workflow-level `env` or
 
 Also for the record, not a flag: an inherited test requires each provider's
 default tags to *equal* `{project = <prefix>}` where AC36 says *contain*.
+(Ratified as *exactly* on 2026-12-20.)
+
+### The coder's three departures from the ruling (A-n13 to A-n15)
+
+1. **V3 also names `draftsmith/adapters/__pycache__/bedrock.cpython-312.pyc`**
+   (A-n14) — **accepted.** The ruled text reads only the third component, so
+   the adapter's bytecode under `__pycache__/` would no longer be named by V3.
+   The departure adds exactly that and nothing else: seven names of the same
+   shape are not named (`__pycache__/sample…`, the `__pycache__/` entry alone,
+   a deeper `__pycache__/x/bedrock.pyc`, `adapters/sample/bedrock.py`,
+   `bedrockish.py`, `draftsmith/bedrock.py`, another package's
+   `adapters/__pycache__/bedrock…`). No compliant archive holds such a file
+   (V2 refuses it anyway), so it refuses nothing the ruling would let through.
+   Tested; mutant M192 is killed. The PM may wish to write it into V3's text so
+   the spec and the code say the same.
+2. **V0 judges the stored name (`orig_filename`) and counts repeats on
+   `filename`** (A-n13) — **accepted as far as it goes, with S49.** Judging the
+   stored name is right: a NUL-truncated name is invisible in `filename`
+   (tested: `pkg/x\0.py`, which reads as `pkg/x`, is reported; M179 killed).
+   Counting repeats on `filename` is right: it is the name extraction uses
+   (tested: the NUL name beside a real `pkg/x` is a repeat; M180 killed). What
+   it leaves out is that `filename` can also differ from the stored name in a
+   way V0 never judges — S49.
+3. **V0 uses the entry's Unix mode and size to decide what is a directory
+   entry** (A-n13) — **accepted.** It reads "only a directory entry may end in
+   `/`" with the entry's own mode: a `/`-name with a regular-file mode or with
+   content, and a name without `/` with a directory mode, are refused; a mode
+   of 0 decides nothing. Extractors disagree about entries whose name and mode
+   disagree, so refusing them is within V0's intent and stricter than its
+   letter. Tested on four disagreeing entries and on entries with no mode;
+   M186 killed.
+
+The fourth item in the PR description, A-n15 (V7's message for an archive V0
+refused), needs no ruling: the message keeps the prefix an existing test reads,
+and `test_r72_v7_extracts_nothing_v0_refused` pins it.
+
+### New flags
+
+**S49 — V0 does not judge the name extraction uses when an archive carries a
+Unicode Path extra field.** An Info-ZIP Unicode Path extra field (id `0x7075`)
+gives a member a second name. `zipfile` on Python 3.12.3 and 3.13 (not 3.11)
+and Info-ZIP `unzip` both use it: `filename` becomes the extra field's name and
+the file is extracted there, while `orig_filename` stays the stored name. V0
+judges only `orig_filename`, so the name that matters is never held to V0.
+Reproduced on scratch copies of an archive of the working tree, under 3.12.3:
+- stored `pkg/z.py`, extra field `mangum2/../draftsmith/web/x.py`: V0 to V6
+  report nothing; only V7's older `safe_to_extract` check refuses it (so only
+  on CPython 3.12 x86_64, in CI);
+- stored `pkg/y.py`, extra field `./draftsmith/__init__.py`: V0 reports
+  nothing; V2 reports the name as not in the working tree;
+- stored `pkg/x.py`, extra field `draftsmith/evil.py`: under 3.12 V2 reports
+  it; under 3.11, whose `zipfile` ignores the field, nothing does, and
+  `unzip` writes `draftsmith/evil.py`.
+Nothing passes the CI job today — V2, V7's second check, or the interpreter
+catch each case. But the class V0 was adopted to close is open by one route,
+and what the verifier sees depends on the interpreter's `zipfile`. Proposal:
+V0 judges both `orig_filename` and `filename`, and refuses any member carrying
+a `0x7075` field (the builder never writes one). Severity low; filed as a flag
+rather than a bug, as A-n13 is a departure the coordinator asked to have
+judged that way.
+
+**S50 — two shapes V0 does not refuse make the verifier crash instead of
+naming a rule.** (a) A file `pkg/x` beside a file `pkg/x/y.py` (a path that is
+both a file and, implicitly, a directory). V0 passes it — no two names are
+equal — and extraction in V7 raises `NotADirectoryError`. (b) A member whose
+local-header name differs from its central-directory name. V0 judges the
+central name; `zipfile` refuses to open the member (`BadZipFile: File name in
+directory … and header … differ`), `unzip` warns and uses the central name.
+Under 3.12 the verifier exits 1 with a traceback in both cases: the job fails,
+but R72's "exits non-zero, naming each violated rule" is not met, and a reader
+of the log sees a crash rather than a reason. Proposal: V0 also refuses a
+member whose path is a proper prefix of another member's path unless it is a
+directory entry, and a member whose local-header name differs from its
+central name. Severity low.
+
+**S51 — the tests refuse slightly more than R80 (e) lists, and R80 (e)
+leaves two Terraform files out.** (a) Any file in a root other than `*.tf` and
+`.terraform.lock.hcl` is refused, so a `README.md` in `infra/demo` would fail
+the tests, where R80 (e) names `*.tf.json`, override files and two variables
+files. (b) A `types:` filter on `pull_request` is refused, where R80 (e) names
+branch and path filters. (c) Terraform also loads `terraform.tfvars.json` and
+`*.auto.tfvars.json` automatically; R80 (e) does not name them (the tests
+refuse them under (a)). Ask: ratify the stricter reading, or say which of these
+should pass.
 
 ## For the coder
+
+Follow-up status: items 1, 2 and 3 are done (`68f6f4a`–`d395ffd`, `435e7ea`,
+`195020a`); item 4 became a requirement and is done (`9b4f6a5`). Nothing is
+required of the coder before merge. Two items for the PM's decision on S49
+and S50 may ask for code.
+
+(First pass, for the record:)
 
 Required before merge (S37: the merged head may carry no open bug marker):
 
@@ -657,7 +859,17 @@ keep their own trailer.
 | `c77a079` | this session | `ignore_changes` (two more survivors) |
 | `9d142fe` | this session | which `python-hcl2` releases the reader works with |
 | `77402a6` | this session | no credential, account id or address committed |
-| (this file) | this session | the report |
+| `182b1a5` | this session | the report, first pass |
+| `f359206` | PM | rulings on BUG-13–15 and S44–S48 |
+| `68f6f4a`, `5bf9256`, `7198a0d`, `d395ffd`, `9b4f6a5`, `435e7ea`, `195020a` | coder | the fixes, the `python-hcl2` floor, the PR description |
+| `8c8b1c5` | this session | BUG-13, BUG-14, BUG-15 markers removed |
+| `0574533` | this session | AC27 as amended: V0, V2–V4, V6, V7 |
+| `4c472b1` | this session | AC28 (R80 (c), (e)) and AC36 as amended |
+| `a6a3797` | this session | V2's first-component selection (mutation survivor M190) |
+| (this file's update) | this session | the report, follow-up |
+
+One more commit-message slip: `4c472b1` says the count went to 5,229; the
+file it committed says 5,234, which is what the repository collected.
 
 ## How to run
 
@@ -668,8 +880,7 @@ python -m mypy
 env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
     -u AWS_DEFAULT_REGION -u AWS_REGION -u AWS_PROFILE -u ANTHROPIC_API_KEY \
     python -m pytest -p no:cacheprovider -m "not live_eval"
-# 1 failed (zero-known-bugs, until BUG-13/14/15 are fixed or ruled),
-# 5108 passed, 6 skipped, 4 deselected, 8 xfailed
+# 5225 passed, 6 skipped, 4 deselected
 
 python -m pytest tests_browser -p no:cacheprovider      # 74 passed
 
@@ -678,5 +889,5 @@ python -m pytest tests/test_hcl_eval.py tests/test_r70_r73_package.py \
     tests/test_r74_r80_demo_root.py tests/test_r74_r92_absences.py \
     tests/test_r80_terraform_tests.py tests/test_r81_r84_policies.py \
     tests/test_r81_r92_bootstrap_root.py tests/test_infra_package_ci_wiring.py
-# 1019 passed, 8 xfailed
+# 1135 passed
 ```
