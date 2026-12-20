@@ -409,6 +409,8 @@ PASSING = {
     "another-packages-bedrock-adapter": put("llmkit/adapters/bedrock.py"),
     "another-packages-anthropic-adapter": put("llmkit/adapters/anthropic.py"),
     "a-module-named-like-the-sdk": put("llmkit/anthropic.py"),
+    # V2's package is the members whose *first* component is draftsmith (2026-12-20)
+    "a-draftsmith-directory-inside-another-package": put("vendored/draftsmith/x.py"),
 }
 
 
