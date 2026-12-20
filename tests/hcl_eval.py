@@ -117,7 +117,7 @@ def _body(tree: Tree, source: str) -> tuple[dict[str, Tree], list[Block]]:
             continue
         if child.data == "attribute":
             parts = [part for part in child.children if isinstance(part, Tree)]
-            name = _identifier(parts[0])
+            name = _attribute_name(parts[0])
             if name in attributes:
                 raise AssertionError(f"attribute {name} defined twice")
             attributes[name] = parts[1]
@@ -144,6 +144,17 @@ def _block(tree: Tree, source: str) -> Block:
             labels.append(_string_literal(part))
     attributes, blocks = _body(body, source) if body is not None else ({}, [])
     return Block(kind, tuple(labels), attributes, blocks, source)
+
+
+def _attribute_name(tree: Tree) -> str:
+    """An attribute's name. The parser reads ``for_each``, ``for``, ``in``
+    and ``if`` as keywords even on the left of ``=``; ``for_each`` is an
+    argument every resource accepts, so it must be readable as one — a check
+    that ``for_each`` is absent is otherwise a check that the file failed to
+    parse."""
+    if tree.data == "keyword":
+        return str(tree.children[0])
+    return _identifier(tree)
 
 
 def _identifier(tree: Tree) -> str:

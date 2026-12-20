@@ -518,3 +518,21 @@ class TestStringConversions:
         (tmp_path / "main.tf").write_text("locals {\n  a = local.nowhere\n}\n", encoding="utf-8")
         with pytest.raises(HclError):
             root_evaluator(read_root(tmp_path), {}).scope["local"]["a"]
+
+
+class TestAttributeNamesTheParserCallsKeywords:
+    def test_for_each_is_read_as_an_attribute(self, tmp_path: Path) -> None:
+        """The first version raised on any ``for_each``, so "no for_each" could
+        not be asserted: the file that had one could not be read at all."""
+        (tmp_path / "main.tf").write_text(
+            'resource "aws_x" "y" {\n  for_each = toset(["a", "b"])\n  name     = each.key\n}\n\n'
+            'resource "aws_x" "z" {\n  dynamic "rule" {\n    for_each = [1]\n    content {\n'
+            "      id = rule.value\n    }\n  }\n}\n",
+            encoding="utf-8",
+        )
+        root = read_root(tmp_path)
+        block = root.resource("aws_x.y")
+        assert "for_each" in block.attributes and "count" not in block.attributes
+        assert evaluate(block.attributes["for_each"]) == frozenset({"a", "b"})
+        (dynamic,) = root.resource("aws_x.z").children("dynamic")
+        assert dynamic.labels == ("rule",) and "for_each" in dynamic.attributes
