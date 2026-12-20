@@ -404,8 +404,33 @@ def elf_is_x86_64_linux(header: bytes) -> bool:
     )
 
 
+def extension_tag(name: str) -> str | None:
+    """The Python extension tag of a ``*.<tag>.so`` base name, or ``None``. Pure.
+
+    A tag is the component before the final ``.so`` when it begins
+    ``cpython-`` or ``pypy``, or is ``abi3``. Whatever the directory and
+    whatever the name begins with — ``libfast.cpython-311-….so`` is an
+    extension module too (BUG-14).
+    """
+    pieces = PurePosixPath(name).name.split(".")
+    if len(pieces) < 3 or pieces[-1] != "so":
+        return None
+    tag = pieces[-2]
+    if tag.startswith(("cpython-", "pypy")) or tag == "abi3":
+        return tag
+    return None
+
+
 def v6_reason(name: str, header: bytes) -> str | None:
-    """Why one member breaks V6, or ``None``. ``header`` is the file's first bytes."""
+    """Why one member breaks V6, or ``None``. ``header`` is the file's first bytes.
+
+    ``.pyd``, ``.dylib`` and ``.dll`` fail wherever they are. Every shared
+    object (``*.so``, ``*.so.<n>``) must be an x86_64 Linux ELF object. A
+    tagged extension module must carry ``cpython-312-x86_64-linux-gnu`` or
+    ``abi3``. An untagged shared object passes only as a bundled library —
+    in a ``*.libs/`` directory or named ``lib*``; any other untagged ``*.so``
+    is an extension module without a platform tag.
+    """
     base = PurePosixPath(name).name
     if base.endswith((".pyd", ".dylib", ".dll")):
         return "compiled for another operating system"
@@ -413,14 +438,12 @@ def v6_reason(name: str, header: bytes) -> str | None:
         return None
     if not elf_is_x86_64_linux(header):
         return "not an x86_64 Linux ELF object"
+    tag = extension_tag(name)
+    if tag is not None:
+        return None if tag in ALLOWED_EXTENSION_TAGS else f"extension module tagged {tag}"
     if is_bundled_library(name):
         return None
-    parts = base.split(".")
-    if len(parts) < 3 or parts[-1] != "so":
-        return "extension module without a platform tag"
-    if parts[-2] not in ALLOWED_EXTENSION_TAGS:
-        return f"extension module tagged {parts[-2]}"
-    return None
+    return "extension module without a platform tag"
 
 
 def check_v6(read_header: Callable[[str], bytes], names: Iterable[str]) -> list[str]:
