@@ -19,6 +19,7 @@ import importlib
 import io
 import itertools
 import re
+import subprocess
 import sys
 import tomllib
 import zipfile
@@ -475,6 +476,57 @@ class TestVerifierHoles:
         assert verifier.v6_reason("pkg/libfast.so.1", ELF_X86_64) is None
         assert verifier.v6_reason("pkg/libfast.cpython-312-x86_64-linux-gnu.so", ELF_X86_64) is None
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason="BUG-15: V2 picks the archive's package files with "
+        "name.startswith('draftsmith/'), so a member spelled './draftsmith/...' - which "
+        "zipfile, unzip and V7's own extractall all write into draftsmith/ - is neither "
+        "compared with the working tree nor reported as an extra file",
+    )
+    @pytest.mark.parametrize(
+        "name",
+        ["./draftsmith/extra.py", "./draftsmith/__init__.py", "./draftsmith/web/static/index.html"],
+        ids=["extra-file", "replaces-a-module", "replaces-the-page"],
+    )
+    def test_bug15_v2_sees_a_package_file_spelled_with_a_leading_dot_slash(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, name: str
+    ) -> None:
+        members = compliant_members(source)
+        members[name] = b"REPLACED = True\n"
+        assert "V2" in rules(violations(verifier, tmp_path, source, members))
+
+    def test_bug15_control_the_plain_spelling_is_seen_and_the_dotted_one_lands_in_the_package(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """The premise of BUG-15, each half shown: V2 does see the same extra
+        file under its plain name; and the dotted member is not a harmless
+        oddity — extracted, it *is* ``draftsmith/__init__.py``, with bytes V2
+        never compared."""
+        members = compliant_members(source)
+        members["draftsmith/extra.py"] = b"REPLACED = True\n"
+        assert violations(verifier, tmp_path, source, members) == [
+            "V2: not in the working tree: draftsmith/extra.py"
+        ]
+        members = compliant_members(source)
+        members["./draftsmith/__init__.py"] = b"REPLACED = True\n"
+        archive = write_zip(tmp_path / "dotted.zip", members)
+        assert verifier.safe_to_extract(members) == [], "V7 does not refuse the name either"
+        with zipfile.ZipFile(archive) as opened:
+            opened.extractall(tmp_path / "extracted")
+        extracted = (tmp_path / "extracted" / "draftsmith" / "__init__.py").read_bytes()
+        assert extracted == b"REPLACED = True\n"
+        assert extracted != (source / "draftsmith" / "__init__.py").read_bytes()
+
+    def test_r72_the_other_rules_do_read_a_dotted_spelling(self, verifier: ModuleType) -> None:
+        """V1, V3, V4 and V6 go through path components, so the same spelling
+        does not get past them; only V2's prefix test is literal."""
+        assert verifier.check_v3(["./draftsmith/adapters/bedrock.py"]) != []
+        assert verifier.check_v3(["./anthropic/__init__.py"]) != []
+        assert verifier.v4_reason("./tests/x.py") is not None
+        assert verifier.v4_reason("./pkg/.env") is not None
+        assert verifier.v6_reason("./pkg/x.cpython-311-x86_64-linux-gnu.so", ELF_X86_64)
+        assert verifier.check_v1(["./lambda_handler.py", "./draftsmith/__init__.py"]) != []
+
 
 # --- V4's helpers and V5, V6 directly -------------------------------------------------------------
 
@@ -696,6 +748,113 @@ class TestV7:
         ]
 
 
+class TestV7Isolation:
+    """V7's claim is about *where the code came from*: "a subprocess whose
+    import path is the extracted archive alone". These run the real
+    subprocess and read the report it sends back."""
+
+    @pytest.fixture()
+    def decoy(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """A module that exists only in the current directory and on
+        ``PYTHONPATH`` — the two places an unisolated interpreter looks."""
+        directory = tmp_path / "decoy"
+        directory.mkdir()
+        (directory / "decoy_marker.py").write_text("FOUND = True\n", encoding="utf-8")
+        monkeypatch.chdir(directory)
+        monkeypatch.setenv("PYTHONPATH", str(directory))
+        return directory
+
+    def reported(
+        self, verifier: ModuleType, monkeypatch: pytest.MonkeyPatch, archive: Path
+    ) -> tuple[list[str], dict[str, Any], str]:
+        seen: dict[str, Any] = {}
+        judge = verifier.judge_v7
+
+        def spy(report: dict[str, Any], root: str, fonts: dict[str, str]) -> list[str]:
+            seen.update(report=report, root=root)
+            return list(judge(report, root, fonts))
+
+        monkeypatch.setattr(verifier, "judge_v7", spy)
+        found = verifier.check_v7(archive)
+        return found, seen.get("report", {}), seen.get("root", "")
+
+    def test_r72_v7s_import_path_is_the_archive_and_the_standard_library(
+        self,
+        any_platform: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        decoy: Path,
+    ) -> None:
+        found, report, root = self.reported(
+            any_platform, monkeypatch, stub_archive(any_platform, tmp_path)
+        )
+        assert found == []
+        path = report["sys_path"]
+        assert path[0] == root and Path(root).name == "archive"
+        assert "" not in path and "." not in path
+        assert str(decoy) not in path and str(REPO_ROOT) not in path
+        assert not [entry for entry in path if "site-packages" in entry or "dist-packages" in entry]
+        stdlib = Path(sys.base_prefix).resolve()
+        for entry in path[1:]:
+            assert Path(entry).resolve().is_relative_to(stdlib), entry
+
+    def test_r72_v7_reports_where_each_of_the_four_modules_came_from(
+        self, any_platform: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The judge can only refuse a module from outside the archive if the
+        subprocess says where each one was loaded from."""
+        found, report, root = self.reported(
+            any_platform, monkeypatch, stub_archive(any_platform, tmp_path)
+        )
+        assert found == []
+        loaded = report["loaded_from"]
+        assert sorted(loaded) == ["draftsmith", "lambda_handler", "mangum", "pydantic_core"]
+        assert all(Path(location).is_relative_to(root) for location in loaded.values())
+        assert set(report) >= {"sys_path", "loaded_from", "page", "fonts", "create", "bedrock"}
+
+    def test_r72_v7_cannot_import_from_the_current_directory_or_pythonpath(
+        self,
+        any_platform: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        decoy: Path,
+    ) -> None:
+        handler = STUB_HANDLER.format(posture=any_platform.HOSTED_POSTURE_ELEMENT)
+        archive = stub_archive(
+            any_platform,
+            tmp_path,
+            {"lambda_handler.py": ("import decoy_marker\n" + handler).encode()},
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", "import decoy_marker; print(decoy_marker.FOUND)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.stdout.strip() == "True", "the premise: the decoy is importable here"
+        found = any_platform.check_v7(archive)
+        assert len(found) == 1 and "did not run" in found[0] and "decoy_marker" in found[0]
+
+    def test_r72_v7_does_not_pass_the_callers_environment_on(
+        self, any_platform: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hosted app refuses to start when a provider is named (R49); the
+        archive must be judged as Lambda would run it, not as this shell is
+        configured — and no credential of the caller's may reach archive code."""
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "caller-secret")
+        monkeypatch.setenv("DRAFTSMITH_PROVIDER", "bedrock")
+        handler = STUB_HANDLER.format(posture=any_platform.HOSTED_POSTURE_ELEMENT)
+        leak = (
+            "import os\n"
+            "LEAKED = [k for k in os.environ if k.startswith(('AWS_', 'DRAFTSMITH_'))]\n"
+            "assert not LEAKED, LEAKED\n"
+        )
+        archive = stub_archive(
+            any_platform, tmp_path, {"lambda_handler.py": (leak + handler).encode()}
+        )
+        assert any_platform.check_v7(archive) == []
+
+
 def good_report(verifier: ModuleType, root: str, fonts: dict[str, str]) -> dict[str, Any]:
     return {
         "sys_path": [root, "/usr/lib/python312.zip", "/usr/lib/python3.12"],
@@ -864,6 +1023,44 @@ def satisfies(version: str, constraint: str) -> bool:
     return True
 
 
+#: Distributions the function's lock must not hold: the model SDK (the
+#: provider lock's artifact layer), the development tools, and certifi (whose
+#: absence is the reason V4 exempts botocore's CA bundle, R72).
+LOCK_FORBIDDEN_NAMES = (
+    "anthropic",
+    "pytest",
+    "ruff",
+    "mypy",
+    "httpx",
+    "python-hcl2",
+    "moto",
+    "certifi",
+)
+LOCK_FORBIDDEN_TEXT = (
+    r"\bgit\+",
+    r"https?://",
+    r"file:",
+    r"(^|\s)-e\s",
+    r"(^|\s)\.\.?/",
+    r"--index-url",
+    r"--extra-index-url",
+    r"--find-links",
+    r"--trusted-host",
+    r"\s@\s",
+)
+
+
+def lock_name_problems(names: list[str]) -> list[str]:
+    return [name for name in LOCK_FORBIDDEN_NAMES if name in names]
+
+
+def lock_text_problems(text: str) -> list[str]:
+    """R70: no VCS, URL or local-path entry, and no option that changes where
+    pip looks. Comment lines are excluded: the header records a command."""
+    body = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
+    return [pattern for pattern in LOCK_FORBIDDEN_TEXT if re.search(pattern, body, re.MULTILINE)]
+
+
 class TestLockR70:
     @pytest.fixture(scope="class")
     def requirements(self) -> list[tuple[str, str, list[str]]]:
@@ -893,35 +1090,39 @@ class TestLockR70:
         assert {"uvicorn", "click", "h11", "botocore", "pydantic-core", "starlette"} <= names
 
     def test_r70_no_anthropic_and_no_development_tool(self, requirements: list[Any]) -> None:
-        names = {name for name, _, _ in requirements}
-        for absent in (
-            "anthropic",
-            "pytest",
-            "ruff",
-            "mypy",
-            "httpx",
-            "python-hcl2",
-            "moto",
-            "certifi",
-        ):
-            assert absent not in names, absent
+        assert lock_name_problems([name for name, _, _ in requirements]) == []
+
+    def test_r70_the_name_check_sees_a_forbidden_distribution(self) -> None:
+        sample = lock_requirements(
+            "".join(
+                f"{name}==1.0.0 \\\n    --hash=sha256:{'a' * 64}\n"
+                for name in ("anthropic", "boto3", "pytest")
+            )
+        )
+        assert lock_name_problems([name for name, _, _ in sample]) == ["anthropic", "pytest"]
 
     def test_r70_no_vcs_url_path_or_index_option(self) -> None:
+        assert lock_text_problems(LOCK.read_text(encoding="utf-8")) == []
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "x @ git+https://github.com/x/y@main",
+            "https://example.org/x-1.0-py3-none-any.whl",
+            "x @ file:///tmp/x.whl",
+            "-e ./local",
+            "./vendored/x.whl",
+            "--index-url https://example.org/simple",
+            "--extra-index-url https://example.org/simple",
+            "--find-links ./wheels",
+            "--trusted-host example.org",
+            "x @ ../x",
+        ],
+    )
+    def test_r70_the_text_scan_sees_each_kind_of_entry_r70_forbids(self, line: str) -> None:
         text = LOCK.read_text(encoding="utf-8")
-        body = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
-        for pattern in (
-            r"\bgit\+",
-            r"https?://",
-            r"file:",
-            r"(^|\s)-e\s",
-            r"(^|\s)\./",
-            r"--index-url",
-            r"--extra-index-url",
-            r"--find-links",
-            r"--trusted-host",
-            r"\s@\s",
-        ):
-            assert not re.search(pattern, body), pattern
+        assert lock_text_problems(text + line + "\n") != []
+        assert lock_text_problems(text + "# " + line + "\n") == [], "a comment installs nothing"
 
     def test_r70_the_header_records_the_regenerating_command(self) -> None:
         lines = LOCK.read_text(encoding="utf-8").splitlines()
