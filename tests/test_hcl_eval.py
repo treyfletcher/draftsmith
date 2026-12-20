@@ -536,3 +536,23 @@ class TestAttributeNamesTheParserCallsKeywords:
         assert evaluate(block.attributes["for_each"]) == frozenset({"a", "b"})
         (dynamic,) = root.resource("aws_x.z").children("dynamic")
         assert dynamic.labels == ("rule",) and "for_each" in dynamic.attributes
+
+
+class TestTheInstalledParser:
+    def test_python_hcl2_is_a_release_this_module_can_read(self) -> None:
+        """``pyproject.toml`` declares ``python-hcl2 >= 4, < 9``; this module
+        cannot read with all of that range. It needs the parse-tree API,
+        which arrived in 8.x, and the grammar from 8.1.2 on (8.1.0 and 8.1.1
+        parse ``true`` and ``false`` as identifiers, so every boolean here
+        becomes a reference). Tried in scratch environments: 4.0.0, 4.3.5,
+        5.1.1, 6.1.1, 7.3.1, 8.1.0 and 8.1.1 fail — loudly, never silently —
+        and 8.1.2, 8.1.3, 8.1.4, 8.2.0 and 8.3.0 pass. This test only makes
+        the reason readable; the lower bound belongs in the ``dev`` extra."""
+        from importlib.metadata import version
+
+        installed = tuple(int(part) for part in version("python-hcl2").split(".")[:3])
+        assert (8, 1, 2) <= installed < (9,), (
+            f"python-hcl2 {'.'.join(map(str, installed))} is installed; "
+            "tests/hcl_eval.py needs >= 8.1.2, < 9"
+        )
+        assert value("true") is True and value("false") is False and value("null") is None
