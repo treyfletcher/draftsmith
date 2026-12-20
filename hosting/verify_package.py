@@ -283,17 +283,19 @@ def v4_reason(name: str) -> str | None:
     Repository trees are matched at the archive root, where the repository's
     own would land; the dependencies' packages ``boto3.docs`` and
     ``botocore.docs`` are code and are not matched. Every other pattern is
-    matched against every member, wherever it is.
+    matched against every member, wherever it is. Every comparison ignores
+    case (S46), so ``KEY.PEM``, ``.ENV`` and ``Tests/`` fail like their
+    lower-case spellings.
     """
-    path = PurePosixPath(name)
-    if path.parts[0] in FORBIDDEN_ROOT_DIRS:
-        return f"repository tree {path.parts[0]}/"
-    for part in path.parts:
-        if part == ".git" or part.startswith(".git"):
+    parts = tuple(part.casefold() for part in path_parts(name))
+    if parts[:1] and parts[0] in FORBIDDEN_ROOT_DIRS:
+        return f"repository tree {parts[0]}/"
+    for part in parts:
+        if part.startswith(".git"):
             return "version-control data"
         if part.startswith(".env"):
             return "environment file"
-    base = path.name
+    base = parts[-1] if parts else ""
     if base.endswith(".pem"):
         return "PEM file"
     if ".tfstate" in base:
@@ -340,8 +342,10 @@ def ca_bundle_problem(data: bytes) -> str | None:
 def check_v4(read: Callable[[str], bytes], names: Iterable[str]) -> list[str]:
     """Nothing that belongs to the repository's other trees, and nothing secret-shaped.
 
-    The exempted CA bundle is judged on its content instead of its name;
-    a file of that name anywhere else is an ordinary PEM file.
+    The exempted CA bundle is judged on its content instead of its name. The
+    exemption alone is case-sensitive: exactly ``botocore/cacert.pem``, so a
+    file of that name in any other case or at any other path is an ordinary
+    PEM file.
     """
     problems = []
     for name in sorted(names):
@@ -459,7 +463,7 @@ def static_violations(
             *check_v1(names),
             *check_v2(read, names, source_root),
             *check_v3(every_name),
-            *check_v4(read, names),
+            *check_v4(read, every_name),
             *check_v5(
                 zip_path.stat().st_size,
                 members,
