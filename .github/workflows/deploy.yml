@@ -130,8 +130,21 @@ env:
         return [] if ref == MAIN else [f"the run is not on {MAIN}"]
 
 
+    class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+        """A 3xx is an answer to refuse, never to follow: the token goes to one URL only."""
+
+        def redirect_request(self, *args: object, **kwargs: object) -> None:
+            return None
+
+
     def fetch(api_url: str, repository: str, token: str) -> tuple[int, bytes]:
-        """GET the environment with the job's own token; (0, b"") when nothing came back."""
+        """GET the environment with the job's own token; (0, b"") when nothing came back.
+
+        Redirects are not followed (S57): urlopen goes through an opener whose
+        redirect handler declines, so a 3xx surfaces as its status, which
+        gate_problems refuses, and the Authorization header is sent once.
+        """
+        urllib.request.install_opener(urllib.request.build_opener(RefuseRedirects()))
         request = urllib.request.Request(
             f"{api_url}/repos/{repository}/environments/{ENVIRONMENT}",
             headers={
