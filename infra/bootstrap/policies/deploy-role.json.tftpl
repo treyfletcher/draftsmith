@@ -142,10 +142,32 @@
       "Sid": "CreateTaggedDistribution",
       "Effect": "Allow",
       "Action": "cloudfront:CreateDistribution",
-      "Resource": "arn:${partition}:cloudfront::${account_id}:distribution/*",
+      "Resource": "*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/project": "${name_prefix}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagDistributionOnCreate",
+      "Effect": "Allow",
+      "Action": "cloudfront:TagResource",
+      "Resource": "arn:${partition}:cloudfront::${account_id}:distribution/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/project": "${name_prefix}",
+          "cloudfront:CreateAction": "CreateDistributionWithTags"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "project"
+          ]
         }
       }
     },

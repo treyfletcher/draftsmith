@@ -21,9 +21,10 @@ locals {
   oidc_provider_arn = one(concat(aws_iam_openid_connect_provider.github[*].arn, data.aws_iam_openid_connect_provider.github[*].arn))
 
   # The deploy policy (R83) in one of R92's two renderings. The template is
-  # valid JSON with every statement in it; two statements exist in only one
+  # valid JSON with every statement in it; three statements exist in only one
   # stage and are dropped here by Sid, the only logic outside the template:
-  #   CreateTaggedDistribution — before pinning only (distribution_id empty);
+  #   CreateTaggedDistribution, TagDistributionOnCreate
+  #                            — before pinning only (distribution_id empty);
   #   DemoCertificateRead      — only when a custom hostname is configured.
   # The distribution statement's resource is distribution/* before pinning
   # and distribution/<distribution_id> after; its tag condition stays.
@@ -40,7 +41,7 @@ locals {
   }))
 
   deploy_policy_dropped_sids = concat(
-    local.pinned ? ["CreateTaggedDistribution"] : [],
+    local.pinned ? ["CreateTaggedDistribution", "TagDistributionOnCreate"] : [],
     local.custom_hostname ? [] : ["DemoCertificateRead"],
   )
 
