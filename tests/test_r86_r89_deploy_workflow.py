@@ -138,9 +138,22 @@ def workflow_text() -> str:
 
 def code_lines(text: str) -> list[str]:
     """Every line with its comment removed — what the shell and YAML act on.
-    (A ``#`` inside a quoted string is cut too; that only makes the scans
-    below see less, and every one of them has a positive control.)"""
-    return [line.split("#", 1)[0] for line in text.splitlines()]
+    A ``#`` starts a comment only at the start of a word and outside quotes
+    opened on the same line; cutting at every ``#`` would let
+    ``echo "#"; export TF_CLI_ARGS=...`` hide the option from the scans."""
+    return [without_comment(line) for line in text.splitlines()]
+
+
+def without_comment(line: str) -> str:
+    quote = ""
+    for index, character in enumerate(line):
+        if quote:
+            quote = "" if character == quote else quote
+        elif character in "\"'":
+            quote = character
+        elif character == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+    return line
 
 
 # --- The properties read from the file (AC30, AC35's ordering) ---------------------------------
@@ -1083,6 +1096,16 @@ class TestTheWorkflowAsReadR86:
     )
     def test_control_a_hidden_option_in_a_comment_sets_nothing(self, line: str) -> None:
         assert file_problems(real_text() + line + "\n") == []
+
+    @pytest.mark.parametrize("before", ['echo "#"', "echo '# x'", "echo a#b"])
+    def test_control_a_hash_that_starts_no_comment_hides_nothing(self, before: str) -> None:
+        sample = in_job(
+            real_text(),
+            "deploy",
+            '          ls "$evidence"\n',
+            f'          {before}; export TF_CLI_ARGS=-x\n          ls "$evidence"\n',
+        )
+        assert file_problems(sample) == ["the file reads TF_CLI_ARGS from the environment"]
 
     def test_control_the_hidden_option_scan_sees_one_outside_a_comment(self) -> None:
         sample = in_job(
