@@ -41,7 +41,7 @@ dev = [
     # rather than "dev-only local": CI installs exactly this extra, and while it
     # was absent the 148 R27-R30 tests collected zero and the run still went
     # green (S24).
-    "python-hcl2 >= 4, < 9",
+    "python-hcl2 >= 8.1.2, < 9",
     # The entry module imports it, and the tests that drive canned Lambda
     # events through that module import it outright — declared, never
     # importorskip'd (the S24 lesson). boto3 stays out of this extra: the
