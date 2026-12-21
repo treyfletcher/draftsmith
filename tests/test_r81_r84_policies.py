@@ -884,4 +884,4 @@ class TestRenderingRefusesWhatR81DoesNotDescribe:
         could not be dropped by R81's rule, and Terraform would fail on it."""
         raw = json.loads(render_text(DEPLOY_TEMPLATE.read_text(), Context().deploy_values()))
         assert all(isinstance(s.get("Sid"), str) and s["Sid"] for s in raw["Statement"])
-        assert len(raw["Statement"]) == 15  # TagDistributionOnCreate added (S53)
+        assert len(raw["Statement"]) == 17  # S53 tag-on-create; S54 the two Lambda statements

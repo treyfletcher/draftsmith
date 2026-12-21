@@ -63,11 +63,8 @@
         "lambda:PutFunctionConcurrency",
         "lambda:DeleteFunctionConcurrency",
         "lambda:GetFunctionConcurrency",
-        "lambda:CreateFunctionUrlConfig",
-        "lambda:UpdateFunctionUrlConfig",
         "lambda:GetFunctionUrlConfig",
         "lambda:DeleteFunctionUrlConfig",
-        "lambda:AddPermission",
         "lambda:RemovePermission",
         "lambda:GetPolicy",
         "lambda:TagResource",
@@ -75,6 +72,34 @@
         "lambda:ListTags"
       ],
       "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}"
+    },
+    {
+      "Sid": "DemoFunctionUrlIamOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig"
+      ],
+      "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}",
+      "Condition": {
+        "StringEquals": {
+          "lambda:FunctionUrlAuthType": "AWS_IAM"
+        }
+      }
+    },
+    {
+      "Sid": "DemoFunctionPermissionForCloudFront",
+      "Effect": "Allow",
+      "Action": "lambda:AddPermission",
+      "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}",
+      "Condition": {
+        "StringEquals": {
+          "lambda:Principal": "cloudfront.amazonaws.com"
+        },
+        "StringEqualsIfExists": {
+          "lambda:FunctionUrlAuthType": "AWS_IAM"
+        }
+      }
     },
     {
       "Sid": "DemoSessionTable",

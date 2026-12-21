@@ -303,6 +303,14 @@ DISTRIBUTION_ACTIONS = {
 }
 CREATE_DISTRIBUTION = "cloudfront:CreateDistribution"
 TAG_RESOURCE = "cloudfront:TagResource"
+#: S54 (owner, 2026-12-21): each in a statement of its own, under its condition.
+FUNCTION_URL_WRITES = {"lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"}
+ADD_PERMISSION = "lambda:AddPermission"
+FUNCTION_URL_CONDITION = {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+ADD_PERMISSION_CONDITION = {
+    "StringEquals": {"lambda:Principal": "cloudfront.amazonaws.com"},
+    "StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"},
+}
 CREATE_ACTION_KEY = "cloudfront:CreateAction"
 CERTIFICATE_READS = {"acm:DescribeCertificate", "acm:ListTagsForCertificate"}
 STATE_OBJECT_ACTIONS = {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}
@@ -519,6 +527,16 @@ def deploy_policy_problems(document: Mapping[str, Any], context: Context) -> lis
                 problems.append(f"{sid}: CreateDistribution shares a statement")
             if condition != request_tag_conditions(context):
                 problems.append(f"{sid}: CreateDistribution without the request-tag conditions")
+        if action_set & FUNCTION_URL_WRITES:
+            if not action_set <= FUNCTION_URL_WRITES:
+                problems.append(f"{sid}: Function URL writes share a statement")
+            if condition != FUNCTION_URL_CONDITION:
+                problems.append(f"{sid}: a Function URL write without the AWS_IAM condition")
+        if ADD_PERMISSION in action_set:
+            if action_set != {ADD_PERMISSION}:
+                problems.append(f"{sid}: AddPermission shares a statement")
+            if condition != ADD_PERMISSION_CONDITION:
+                problems.append(f"{sid}: AddPermission without the CloudFront principal condition")
         if isinstance(condition, Mapping) and any(
             "null" in str(operator).lower() and "aws:ResourceTag/project" in block
             for operator, block in condition.items()
@@ -538,12 +556,20 @@ def deploy_policy_problems(document: Mapping[str, Any], context: Context) -> lis
             ):
                 problems.append(f"{sid}: ListBucket not confined to the demo/ prefix")
         if condition is not None:
-            conditioned = {"iam:PassRole", "s3:ListBucket", CREATE_DISTRIBUTION}
+            conditioned = {
+                "iam:PassRole",
+                "s3:ListBucket",
+                CREATE_DISTRIBUTION,
+                ADD_PERMISSION,
+                *FUNCTION_URL_WRITES,
+            }
             if not action_set & (conditioned | DISTRIBUTION_ACTIONS):
                 problems.append(f"{sid}: an unexpected condition {condition}")
             operators = {"StringEquals", "StringLike"}
             if CREATE_DISTRIBUTION in action_set or on_create:
                 operators.add("ForAllValues:StringEquals")
+            if ADD_PERMISSION in action_set:
+                operators.add("StringEqualsIfExists")
             for operator in condition:
                 if operator not in operators:
                     problems.append(f"{sid}: condition operator {operator}")

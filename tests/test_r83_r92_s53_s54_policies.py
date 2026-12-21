@@ -1,4 +1,4 @@
-"""R83, R92 as ruled on 2026-12-21 (S53; AC34): the before-pinning distribution grants.
+"""R83, R92 as ruled on 2026-12-21 (S53, S54; AC34): distribution and Function URL grants.
 
 Written by the reviewer of increment 7, after merge. ``CreateDistribution``
 supports no resource-level permission, so ``CreateTaggedDistribution`` is on
@@ -7,7 +7,11 @@ statement of its own that also requires ``cloudfront:CreateAction``; both are
 dropped when pinned. No grant may let the deploy role *add* the demo's tag to
 an existing distribution: every ``TagResource`` needs a resource-tag or the
 create-action condition, and no statement uses a ``Null`` condition on the
-resource tag. Each rule is shown on a violating sample, judged by the same
+resource tag. And (S54, owner) the deploy role cannot make the Function URL
+public: its create and update need ``lambda:FunctionUrlAuthType`` =
+``AWS_IAM``, and ``AddPermission`` needs ``lambda:Principal`` =
+``cloudfront.amazonaws.com`` with the IfExists auth-type condition, each in a
+statement of its own. Each rule is shown on a violating sample, judged by the same
 ``deploy_policy_problems`` that passes the real renderings.
 """
 
@@ -241,3 +245,112 @@ def test_ac34_s53_each_violation_is_rejected_for_its_reason(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(STAGES))
 def test_ac34_s53_control_the_real_renderings_pass(name: str) -> None:
     assert judged(name, lambda document, context: None) == []
+
+
+# --- S54: the Function URL stays behind CloudFront ------------------------------------------------
+
+URL_SID = "DemoFunctionUrlIamOnly"
+PERMISSION_SID = "DemoFunctionPermissionForCloudFront"
+FUNCTION = "arn:aws:lambda:us-east-1:123456789012:function:draftsmith-demo"
+
+
+@pytest.mark.parametrize("name", sorted(STAGES))
+def test_ac34_s54_the_two_lambda_statements_as_ruled(name: str) -> None:
+    document = render_deploy(STAGES[name])
+    url = find(document, URL_SID)
+    assert sorted(url["Action"]) == [
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+    ]
+    assert url["Resource"] == FUNCTION
+    assert url["Condition"] == {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+    permission = find(document, PERMISSION_SID)
+    assert permission["Action"] == "lambda:AddPermission"
+    assert permission["Resource"] == FUNCTION
+    assert permission["Condition"] == {
+        "StringEquals": {"lambda:Principal": "cloudfront.amazonaws.com"},
+        "StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"},
+    }
+    general = set(find(document, "DemoFunction")["Action"])
+    assert not general & {
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+        "lambda:AddPermission",
+    }
+
+
+def move_into_general(action: str) -> Change:
+    def change(document: dict[str, Any], context: Context) -> None:
+        find(document, "DemoFunction")["Action"].append(action)
+
+    return change
+
+
+S54_VIOLATIONS: dict[str, tuple[str, Change, str]] = {
+    "url-write-unconditioned": (
+        "pinned",
+        edit(URL_SID, Condition=None),
+        "a Function URL write without the AWS_IAM condition",
+    ),
+    "url-write-auth-none": (
+        "pinned",
+        edit(URL_SID, Condition={"StringEquals": {"lambda:FunctionUrlAuthType": "NONE"}}),
+        "a Function URL write without the AWS_IAM condition",
+    ),
+    "url-write-in-the-general-statement": (
+        "first-application",
+        move_into_general("lambda:UpdateFunctionUrlConfig"),
+        "Function URL writes share a statement",
+    ),
+    "add-permission-unconditioned": (
+        "pinned",
+        edit(PERMISSION_SID, Condition=None),
+        "AddPermission without the CloudFront principal condition",
+    ),
+    "add-permission-without-principal": (
+        "pinned",
+        edit(
+            PERMISSION_SID,
+            Condition={"StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"}},
+        ),
+        "AddPermission without the CloudFront principal condition",
+    ),
+    "add-permission-any-principal": (
+        "pinned",
+        edit(
+            PERMISSION_SID,
+            Condition={
+                "StringEquals": {"lambda:Principal": "*"},
+                "StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"},
+            },
+        ),
+        "AddPermission without the CloudFront principal condition",
+    ),
+    "add-permission-without-auth-type": (
+        "pinned",
+        edit(
+            PERMISSION_SID,
+            Condition={"StringEquals": {"lambda:Principal": "cloudfront.amazonaws.com"}},
+        ),
+        "AddPermission without the CloudFront principal condition",
+    ),
+    "add-permission-in-the-general-statement": (
+        "first-application",
+        move_into_general("lambda:AddPermission"),
+        "AddPermission shares a statement",
+    ),
+    "if-exists-on-another-statement": (
+        "pinned",
+        edit(
+            URL_SID, Condition={"StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+        ),
+        "condition operator StringEqualsIfExists",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(S54_VIOLATIONS))
+def test_ac34_s54_each_violation_is_rejected_for_its_reason(name: str) -> None:
+    stage, change, reason = S54_VIOLATIONS[name]
+    problems = judged(stage, change)
+    assert any(reason in problem for problem in problems), problems
