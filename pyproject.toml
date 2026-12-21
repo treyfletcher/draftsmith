@@ -63,7 +63,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-files = ["draftsmith", "hosting/lambda_handler.py"]
+files = ["draftsmith", "hosting"]
 
 # The provider SDKs are optional extras (R40): the adapters import them lazily
 # and the offline suite runs with neither installed, so mypy must type-check
