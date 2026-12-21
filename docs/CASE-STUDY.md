@@ -226,7 +226,7 @@ files under `infra/demo/tests/`): **5,881 tests, running offline and
 credential-free in about three and a half minutes (218 seconds)** on Python 3.13, covering
 all 15 acceptance criteria of v1 (the hosted demo's own criteria are tracked in its
 spec and test reports; two of them can only be met by the first live
-deploys). 224 commits across 8 increments; 11 pull requests merged
+deploys). 226 commits across 8 increments; 11 pull requests merged
 and the twelfth, increment 8, open. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the hosted demo's own defects
 (BUG-12 to BUG-17) were found and fixed before each merge, and no strict

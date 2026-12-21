@@ -583,8 +583,10 @@ the design, stated rather than hidden:
   budget data only a few times a day, so it can be up to about a day late. The
   remedy is the kill switch. Closing the gap needs a WAF rate rule or a
   CloudFront flat-rate plan, both owner decisions with their own costs (Q4);
-  the distribution ignores changes to its web ACL association, so attaching
-  one by hand survives later deploys.
+  the distribution ignores changes to its web ACL association, so a later
+  deploy should not remove one attached by hand. Whether the deploy role can
+  still update the distribution then is unverified, so run a deploy straight
+  after attaching one (S63).
 - **The ceilings hold against visitors, not against whoever controls the
   deploy role** ([below](#what-the-deploy-role-can-do)).
 
