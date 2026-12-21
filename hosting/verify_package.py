@@ -14,8 +14,9 @@ rule is computed here from R72's wording and the working tree alone:
 
 * **V0** — every member name, directory entries included, is a canonical
   relative POSIX path; no two members share a path; no member is a symbolic
-  link. Checked first; the other rules still run, and V7 extracts nothing V0
-  refused.
+  link; no member carries an Info-ZIP Unicode Path extra field (``0x7075``)
+  in its central-directory or its local-header record (S49). Checked first;
+  the other rules still run, and V7 extracts nothing V0 refused.
 * **V1** — the root holds ``lambda_handler.py`` and ``draftsmith/``.
 * **V2** — every working-tree file under ``draftsmith/``, other than the two
   omitted adapters and bytecode, is in the archive with identical bytes, and
@@ -37,6 +38,12 @@ rule is computed here from R72's wording and the working tree alone:
 
 V0 to V6 are pure functions over the archive's member list and bytes; V7 is
 the only rule that executes anything.
+
+Every rule judges a member by its **stored** name — the central directory's
+name bytes, cut at a NUL as every ``zipfile`` cuts them — never by
+``ZipInfo.filename``. From Python 3.12 ``zipfile`` replaces ``filename`` with
+the name a Unicode Path extra field holds, and 3.11 ignores that field, so
+``filename`` would make the verdict depend on the interpreter (S49).
 """
 
 from __future__ import annotations
@@ -46,14 +53,17 @@ import json
 import os
 import platform
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import warnings
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -97,6 +107,31 @@ LOCALHOST_SENTENCE: Final = "Do not expose this port"
 
 V7_TIMEOUT_SECONDS: Final = 120
 
+#: The Info-ZIP Unicode Path extra field (S49). Python 3.12+ renames a member
+#: after it and 3.11 does not, so its presence alone is a V0 violation.
+UNICODE_PATH_EXTRA_ID: Final = 0x7075
+#: General-purpose flag bit 11: the name is UTF-8 rather than code page 437.
+UTF8_NAME_FLAG: Final = 0x800
+#: A local file header's fixed part: signature, version, flags, method, time,
+#: date, CRC, compressed and uncompressed size, name length, extra length.
+LOCAL_HEADER: Final = struct.Struct("<4s5H3L2H")
+LOCAL_HEADER_SIGNATURE: Final = b"PK\x03\x04"
+#: What CPython 3.12+ refuses to open and 3.11 opens, reported the same way on
+#: both so that the verdict does not depend on the interpreter (S49).
+MALFORMED_UNICODE_PATH: Final = "a malformed Unicode Path extra field (0x7075)"
+
+#: What ``zipfile`` raises on an archive it cannot read.
+READ_ERRORS: Final = (
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    NotImplementedError,
+    UnicodeDecodeError,
+    ValueError,
+    EOFError,
+    OSError,
+    struct.error,
+)
+
 
 @dataclass(frozen=True)
 class Member:
@@ -111,12 +146,21 @@ def violation(rule: str, message: str) -> str:
     return f"{rule}: {message}"
 
 
+def member_name(info: zipfile.ZipInfo) -> str:
+    """The name every rule judges after V0: the stored name, cut at its first NUL.
+
+    That is what ``filename`` is on every interpreter unless a Unicode Path
+    extra field was applied (3.12+), which V0 refuses (S49).
+    """
+    return info.orig_filename.split("\0", 1)[0]
+
+
 def file_members(archive: zipfile.ZipFile) -> list[Member]:
     """Every non-directory member."""
     return [
-        Member(info.filename, info.file_size)
+        Member(name, info.file_size)
         for info in archive.infolist()
-        if not info.is_dir()
+        if not (name := member_name(info)).endswith("/")
     ]
 
 
@@ -192,12 +236,161 @@ def v0_entry_reason(name: str, external_attr: int, file_size: int) -> str | None
     return None
 
 
+def extra_field_records(extra: bytes) -> tuple[list[tuple[int, bytes]], bool]:
+    """A raw extra-field block walked as ``(header id, data)`` records. Pure.
+
+    The flag is true when a record's declared length runs past the block's
+    end; such a record is still listed, with the data that is there. Fewer
+    than four trailing bytes cannot hold a record and are ignored, as
+    ``zipfile`` ignores them.
+    """
+    records = []
+    offset = 0
+    while len(extra) - offset >= 4:
+        header_id, length = struct.unpack_from("<HH", extra, offset)
+        start = offset + 4
+        records.append((header_id, extra[start : start + length]))
+        offset = start + length
+        if offset > len(extra):
+            return records, True
+    return records, False
+
+
+def central_name_bytes(info: zipfile.ZipInfo) -> bytes:
+    """The member's name exactly as its central-directory record stores it.
+
+    ``zipfile`` decodes it as UTF-8 when flag bit 11 is set and as code page
+    437 otherwise; both decodings are reversible, so encoding the stored name
+    the same way gives back the bytes.
+    """
+    encoding = "utf-8" if info.flag_bits & UTF8_NAME_FLAG else "cp437"
+    return info.orig_filename.encode(encoding)
+
+
+def zipfile_refuses_unicode_path(data: bytes, name: bytes) -> bool:
+    """Whether CPython 3.12+ refuses to open an archive over this ``0x7075`` field. Pure.
+
+    It refuses a field too short for its version and CRC, and one whose
+    version is 1 and whose CRC matches the stored name but whose name is not
+    UTF-8; 3.11 reads past both. The verifier treats both interpreters alike.
+    """
+    if len(data) < 5:
+        return True
+    version, crc = struct.unpack_from("<BL", data)
+    if version != 1 or crc != zlib.crc32(name):
+        return False
+    try:
+        data[5:].decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+@dataclass(frozen=True)
+class LocalHeader:
+    """The parts of a member's raw local file header that V0 judges."""
+
+    flag_bits: int
+    name: bytes
+    extra: bytes
+
+
+def read_local_header(raw: BinaryIO, offset: int) -> LocalHeader | str:
+    """The local file header at ``offset``, read byte for byte, or why it cannot be.
+
+    Reads only the header: nothing is decompressed or extracted.
+    """
+    if offset < 0:
+        return "its local header offset is outside the archive"
+    raw.seek(offset)
+    fixed = raw.read(LOCAL_HEADER.size)
+    if len(fixed) != LOCAL_HEADER.size:
+        return "its local header is truncated"
+    signature, _, flag_bits, *_, name_length, extra_length = LOCAL_HEADER.unpack(fixed)
+    if signature != LOCAL_HEADER_SIGNATURE:
+        return "no local header at its offset"
+    name = raw.read(name_length)
+    extra = raw.read(extra_length)
+    if len(name) != name_length or len(extra) != extra_length:
+        return "its local header is truncated"
+    return LocalHeader(flag_bits, name, extra)
+
+
+def v0_record_reasons(info: zipfile.ZipInfo, local: LocalHeader | str) -> list[str]:
+    """Why one member's raw records break V0. Pure.
+
+    A Unicode Path extra field (``0x7075``) in either record is one reason,
+    whatever name the field holds and whether or not a ``zipfile`` would
+    apply it (S49).
+    """
+    central, _ = extra_field_records(info.extra)
+    unicode_path = any(header_id == UNICODE_PATH_EXTRA_ID for header_id, _ in central)
+    reasons = []
+    if isinstance(local, str):
+        reasons.append(local)
+    else:
+        records, overrun = extra_field_records(local.extra)
+        unicode_path = unicode_path or any(
+            header_id == UNICODE_PATH_EXTRA_ID for header_id, _ in records
+        )
+        if overrun:
+            reasons.append("a malformed extra field in its local header")
+    if unicode_path:
+        reasons.insert(0, "Unicode Path extra field (0x7075)")
+    return reasons
+
+
+def check_v0_records(infos: Iterable[zipfile.ZipInfo], raw: BinaryIO) -> list[str]:
+    """V0 over each member's raw central-directory and local-header records."""
+    return [
+        violation("V0", f"{reason}: {info.orig_filename!r}")
+        for info in infos
+        for reason in v0_record_reasons(info, read_local_header(raw, info.header_offset))
+    ]
+
+
+class UnreadableArchive(Exception):
+    """The archive's central directory cannot be read the same way on every interpreter."""
+
+
+def unreadable_reason(error: BaseException) -> str:
+    if "0x7075" in str(error):
+        return MALFORMED_UNICODE_PATH
+    return f"{type(error).__name__}: {error}"
+
+
+def open_archive(zip_path: Path) -> zipfile.ZipFile:
+    """``zip_path`` opened for reading, or :class:`UnreadableArchive` saying why not.
+
+    An archive that CPython 3.12+ refuses for a malformed Unicode Path extra
+    field is refused here on 3.11 as well, with the same reason (S49).
+    """
+    try:
+        with warnings.catch_warnings():
+            # 3.12+ warns on an empty Unicode Path name; V0 reports the field.
+            warnings.simplefilter("ignore")
+            archive = zipfile.ZipFile(zip_path)
+    except READ_ERRORS as error:
+        raise UnreadableArchive(unreadable_reason(error)) from error
+    for info in archive.infolist():
+        records, _ = extra_field_records(info.extra)
+        if any(
+            header_id == UNICODE_PATH_EXTRA_ID
+            and zipfile_refuses_unicode_path(data, central_name_bytes(info))
+            for header_id, data in records
+        ):
+            archive.close()
+            raise UnreadableArchive(MALFORMED_UNICODE_PATH)
+    return archive
+
+
 def check_v0(infos: Iterable[zipfile.ZipInfo]) -> list[str]:
     """Every member, directory entries included, is well formed, and no path repeats.
 
     Names are judged as stored (``orig_filename``): ``zipfile`` cuts a name at
     its first NUL when it reads the archive, so ``filename`` alone would hide
-    one. Repeats are counted on ``filename``, the name extraction would use.
+    one. Repeats are counted on the name cut at that NUL (:func:`member_name`),
+    the name extraction would use once V0 holds.
     """
     problems = []
     seen: dict[str, int] = {}
@@ -206,7 +399,7 @@ def check_v0(infos: Iterable[zipfile.ZipInfo]) -> list[str]:
         reason = v0_entry_reason(stored, info.external_attr, info.file_size)
         if reason is not None:
             problems.append(violation("V0", f"{reason}: {stored!r}"))
-        name = info.filename
+        name = member_name(info)
         key = name[:-1] if name.endswith("/") else name
         seen[key] = seen.get(key, 0) + 1
     problems += [
@@ -466,23 +659,30 @@ def static_violations(
     max_unzipped_bytes: int = MAX_UNZIPPED_BYTES,
 ) -> list[str]:
     """V0 to V6: everything that can be decided without running the archive."""
-    with zipfile.ZipFile(zip_path) as archive:
+    try:
+        opened = open_archive(zip_path)
+    except UnreadableArchive as error:
+        return [violation("V0", f"the central directory cannot be read: {error}")]
+    with opened as archive, zip_path.open("rb") as raw:
         infos = archive.infolist()
         members = file_members(archive)
         names = [member.name for member in members]
         # V3 and V4 judge directory entries too: an adapter package or a
         # forbidden tree can be present as nothing but a directory entry.
-        every_name = [info.filename for info in infos]
+        every_name = [member_name(info) for info in infos]
+        # By stored name, the last of a repeated name winning as in zipfile.
+        by_name = {member_name(info): info for info in infos}
 
         def read(name: str) -> bytes:
-            return archive.read(name)
+            return archive.read(by_name[name])
 
         def read_header(name: str) -> bytes:
-            with archive.open(name) as handle:
+            with archive.open(by_name[name]) as handle:
                 return handle.read(20)
 
         return [
             *check_v0(infos),
+            *check_v0_records(infos, raw),
             *check_v1(names),
             *check_v2(read, names, source_root),
             *check_v3(every_name),
@@ -642,6 +842,17 @@ def safe_to_extract(names: Iterable[str]) -> list[str]:
     ]
 
 
+def v0_violations(zip_path: Path) -> list[str]:
+    """V0 alone, read from the archive's raw records; nothing is extracted."""
+    try:
+        opened = open_archive(zip_path)
+    except UnreadableArchive as error:
+        return [violation("V0", f"the central directory cannot be read: {error}")]
+    with opened as archive, zip_path.open("rb") as raw:
+        infos = archive.infolist()
+        return [*check_v0(infos), *check_v0_records(infos, raw)]
+
+
 def check_v7(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
     """Extract the archive and run its handler in an isolated interpreter."""
     problem = v7_platform_problem()
@@ -650,9 +861,9 @@ def check_v7(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
     expected_fonts = font_digests(source_root)
     with tempfile.TemporaryDirectory(prefix="draftsmith-verify-") as scratch:
         root = str(Path(scratch).resolve() / "archive")
+        if v0_violations(zip_path):
+            return [violation("V7", "refusing to extract an archive that breaks V0")]
         with zipfile.ZipFile(zip_path) as archive:
-            if check_v0(archive.infolist()):
-                return [violation("V7", "refusing to extract an archive that breaks V0")]
             unsafe = safe_to_extract(archive.namelist())
             if unsafe:
                 return [violation("V7", f"refusing to extract unsafe member names: {unsafe[:5]}")]
