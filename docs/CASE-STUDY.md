@@ -217,16 +217,16 @@ test count against what the repository collects, the defect count against the
 table above, and the acceptance-criteria count against v1's spec. The rest were
 measured once, at that commit; the commit message says how.
 
-~9,600 lines of Python (7,214 in the `draftsmith` package, 2,337 in
+~9,600 lines of Python (7,214 in the `draftsmith` package, 2,342 in
 `hosting/`) plus ~1,800 lines of prompts, pricing data and page files,
 ~1,200 lines of Terraform and policy templates and ~740 lines of GitHub
-Actions workflow, guarded by ~43,400 lines of tests (the Python under
+Actions workflow, guarded by ~43,900 lines of tests (the Python under
 `tests/`, `tests_browser/` and `tests_dynamodb/`, and the `terraform test`
 files under `infra/demo/tests/`): **5,881 tests, running offline and
-credential-free in about three minutes (180 seconds)** on Python 3.13, covering
+credential-free in about three and a half minutes (218 seconds)** on Python 3.13, covering
 all 15 acceptance criteria of v1 (the hosted demo's own criteria are tracked in its
 spec and test reports; two of them can only be met by the first live
-deploys). 217 commits across 8 increments; 11 pull requests merged
+deploys). 224 commits across 8 increments; 11 pull requests merged
 and the twelfth, increment 8, open. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the hosted demo's own defects
 (BUG-12 to BUG-17) were found and fixed before each merge, and no strict
