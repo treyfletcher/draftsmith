@@ -681,9 +681,33 @@ class TestProjectMetadataR69:
         assert pyproject["project"]["optional-dependencies"]["aws"] == ["boto3 >= 1.34, < 2"]
 
     def test_r69_strict_mypy_covers_the_entry_module(self, pyproject: dict[str, Any]) -> None:
+        """A property rather than a pin (Dependencies → Ordering, 2026-12-21):
+        ``draftsmith`` is an entry of ``[tool.mypy] files``, and every ``*.py``
+        under ``hosting/`` — the entry module among them — is covered by an
+        entry there (the file itself or a directory holding it) or by the
+        ``package`` job's strict step (R73)."""
+        from .test_infra_package_ci_wiring import PACKAGE_COMMANDS
+
         mypy = pyproject["tool"]["mypy"]
         assert mypy["strict"] is True
-        assert mypy["files"] == ["draftsmith", "hosting/lambda_handler.py"]
+        entries = [Path(entry) for entry in mypy["files"]]
+        assert Path("draftsmith") in entries
+        step = PACKAGE_COMMANDS[0]
+        assert step[:4] == ["python", "-m", "mypy", "--strict"]
+        strict_step = {Path(argument) for argument in step[4:]}
+        scripts = sorted(
+            path.relative_to(REPO_ROOT)
+            for path in (REPO_ROOT / "hosting").rglob("*.py")
+            if "__pycache__" not in path.parts
+        )
+        assert Path("hosting/lambda_handler.py") in scripts
+        uncovered = [
+            str(script)
+            for script in scripts
+            if script not in strict_step
+            and not any(script == entry or entry in script.parents for entry in entries)
+        ]
+        assert uncovered == []
 
     def test_r69_the_wheel_still_packages_only_draftsmith(self, pyproject: dict[str, Any]) -> None:
         assert pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == ["draftsmith"]

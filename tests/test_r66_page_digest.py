@@ -79,10 +79,14 @@ class TestTheServerNeitherRequiresNorReadsTheHeader:
         )
 
     def test_r66_no_shipped_python_mentions_the_header(self) -> None:
-        """"Nor reads": the name appears in no module of the package or of
-        the entry directory, in code or in prose."""
-        files = sorted([*PACKAGE.rglob("*.py"), *HOSTING_DIR.rglob("*.py")])
+        """"Nor reads": the name appears in no module of the server, in code
+        or in prose. The server is the code the archive carries — the
+        ``draftsmith`` package and ``hosting/lambda_handler.py`` (R66,
+        clarified 2026-12-21); ``hosting/smoke.py`` is a client of the public
+        URL and must send the header, so it is out of scope by name."""
+        files = sorted([*PACKAGE.rglob("*.py"), HOSTING_DIR / "lambda_handler.py"])
         assert len(files) >= 30
+        assert all(path.is_file() for path in files)
         mentions = [
             path.name
             for path in files
