@@ -257,6 +257,32 @@ says the custom hostname was **not** checked. Note the `distribution_id` from
 the apply's outputs. Attach the run's log to the increment's test report
 (AC32).
 
+*If the first deploy's distribution create is refused* (an authorization
+error on `CreateDistribution`, `CreateDistributionWithTags` or `TagResource`):
+this can happen, and it fails safe. The deploy policy's
+`TagDistributionOnCreate` statement grants nothing, because the condition key
+it relies on, `cloudfront:CreateAction`, does not exist; if CloudFront
+authorizes the tags of a create through `TagResource`, the role cannot create
+a tagged distribution (R92, S56). **Never widen the deploy role to get past
+it.** Do one of these instead:
+
+- **A one-time manual step with your own administrator credentials.** If the
+  failed run left a distribution behind without the tag, add the tag to that
+  one distribution:
+
+  ```bash
+  aws cloudfront tag-resource \
+    --resource "arn:aws:cloudfront::<account id>:distribution/<its id>" \
+    --tags 'Items=[{Key=project,Value=draftsmith-demo}]'
+  ```
+
+  If nothing was created, create the distribution yourself (for instance by
+  applying `infra/demo` once with your own credentials and the same inputs the
+  workflow uses). Either way, once the distribution carries
+  `project=draftsmith-demo`, every deploy-role statement applies to it
+  through `aws:ResourceTag`, so dispatch `deploy` again.
+- **Or ask for a new ruling** from the PM, quoting the actual error message.
+
 **7. Activate the cost tag, by hand.** The first deploy put
 `project=draftsmith-demo` on the demo's resources. Billing offers a new tag key
 for activation only up to 24 hours after it first appears on a resource, so
