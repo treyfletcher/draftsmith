@@ -1,4 +1,4 @@
-# The demo's budget (R85) and the activation of its cost allocation tag (R91).
+# The demo's budget (R85), and the retired cost-tag activation (R91, S52).
 #
 # The budget sees only charges AWS attributes to resources carrying the tag,
 # and only after the tag key has been activated in Billing; until then it
@@ -43,13 +43,22 @@ resource "aws_budgets_budget" "demo" {
   }
 }
 
-# At the second application only: by then the tag has been on the demo's
-# resources since the first deploy, which Billing needs before the key can
-# be activated. If Billing does not know the key yet, this fails and the
-# apply stops; re-apply later (R91).
-resource "aws_ce_cost_allocation_tag" "project" {
-  count = local.pinned ? 1 : 0
+# Cost-allocation-tag activation is an account-wide Billing setting that
+# other cost reports may rely on, so Terraform never creates, changes or
+# destroys it (R81, R91; S52). The owner activates the project key by hand,
+# with the CLI, as R88's procedure says. The provider offers no read-only data
+# source for a tag's activation status (checked at v6.75.0), so the bootstrap
+# does not check it either; R88's `aws ce list-cost-allocation-tags` step is
+# the check.
+#
+# The increment-7 bootstrap declared aws_ce_cost_allocation_tag.project, and
+# destroying that resource sets the key Inactive for the whole account. This
+# block makes Terraform forget it instead, on any state that holds it. It
+# stays permanently.
+removed {
+  from = aws_ce_cost_allocation_tag.project
 
-  tag_key = local.cost_tag_key
-  status  = "Active"
+  lifecycle {
+    destroy = false
+  }
 }

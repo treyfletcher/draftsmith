@@ -52,8 +52,11 @@ INVENTORY = {
     "aws_acm_certificate_validation.demo",
     "aws_route53_record.alias_a",
     "aws_route53_record.alias_aaaa",
-    "aws_ce_cost_allocation_tag.project",
 }
+#: S52 (2026-12-21): the increment-7 activation is forgotten, never destroyed.
+#: (Reviewer: this replaces ``aws_ce_cost_allocation_tag.project`` in the
+#: inventory above, and its row in ``COUNTED`` below, as the ruling requires.)
+RETIRED_COST_TAG = "aws_ce_cost_allocation_tag.project"
 DATA = {
     "aws_caller_identity.current",
     "aws_partition.current",
@@ -98,8 +101,56 @@ def inventory_problems(root: Any) -> list[str]:
         problems.append(f"resources differ from R81's: {sorted(set(root.resources) ^ INVENTORY)}")
     if set(root.data) != DATA:
         problems.append(f"data sources differ: {sorted(set(root.data) ^ DATA)}")
-    allowed = {"terraform", "provider", "variable", "output", "locals", "resource", "data"}
+    allowed = {
+        "terraform",
+        "provider",
+        "variable",
+        "output",
+        "locals",
+        "resource",
+        "data",
+        "removed",
+    }
     problems.extend(f"a {kind} block" for kind in sorted(root.kinds() - allowed))
+    return problems + removed_block_problems(root)
+
+
+def traversal(tree: Any) -> str:
+    """A bare reference such as ``aws_x.y``, read without evaluating it."""
+    names = [str(t.children[0]) for t in tree.iter_subtrees_topdown() if t.data == "identifier"]
+    if tree.data != "expr_term" or not names:
+        return "<not a reference>"
+    return ".".join(names)
+
+
+def removed_block_problems(root: Any) -> list[str]:
+    """S52, AC36: exactly one ``removed`` block, for the retired cost-tag
+    activation, with ``lifecycle { destroy = false }`` and nothing else."""
+    blocks = root.of_kind("removed")
+    if len(blocks) != 1:
+        return [f"{len(blocks)} removed blocks, not exactly one"]
+    (block,) = blocks
+    problems = []
+    if set(block.attributes) != {"from"} or traversal(block.attributes["from"]) != RETIRED_COST_TAG:
+        problems.append(f"the removed block is not exactly from = {RETIRED_COST_TAG}")
+    lifecycles = block.children("lifecycle")
+    if [b.kind for b in block.blocks] != ["lifecycle"] or len(lifecycles) != 1:
+        problems.append("the removed block does not hold exactly one lifecycle block")
+    else:
+        (lifecycle,) = lifecycles
+        destroy = lifecycle.attributes.get("destroy")
+        literal = (
+            []
+            if destroy is None
+            else [t for t in destroy.iter_subtrees() if t.data == "literal_value"]
+        )
+        if (
+            set(lifecycle.attributes) != {"destroy"}
+            or lifecycle.blocks
+            or len(literal) != 1
+            or str(literal[0].children[0]) != "false"
+        ):
+            problems.append("the removed block's lifecycle is not exactly destroy = false")
     return problems
 
 
@@ -233,7 +284,6 @@ COUNTED = {
     "aws_route53_record.alias_a": (True, True),
     "aws_route53_record.alias_aaaa": (True, True),
     "data.aws_cloudfront_distribution.demo": (False, True),
-    "aws_ce_cost_allocation_tag.project": (False, True),
 }
 
 
@@ -730,11 +780,10 @@ class TestBudgetR85:
             seen.append((values["threshold"], values["notification_type"]))
         assert sorted(seen) == [(50, "ACTUAL"), (100, "ACTUAL"), (100, "FORECASTED")]
 
-    def test_r91_the_cost_tag_activation(self, root: Any) -> None:
-        tag = root.resource("aws_ce_cost_allocation_tag.project")
-        ev = evaluator(root)
-        assert ev.evaluate(tag.attributes["tag_key"]) == "project"
-        assert ev.evaluate(tag.attributes["status"]) == "Active"
+    def test_r91_s52_the_retired_activation_is_forgotten_not_destroyed(self, root: Any) -> None:
+        """Replaces the increment-7 test of the activation resource (S52)."""
+        assert RETIRED_COST_TAG not in root.resources
+        assert removed_block_problems(root) == []
 
 
 def committed_files() -> list[str]:
