@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -43,6 +44,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -1223,8 +1225,13 @@ def gate_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture()
-def gate(gate_file: Path) -> dict[str, Any]:
-    """The program's names, imported under another ``__name__`` (it only defines)."""
+def gate(gate_file: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The program's names, imported under another ``__name__`` (it only defines).
+
+    Since 737d2a0, ``fetch`` installs a process-wide opener (harmless in the
+    one-shot program); the module's global is restored after each test so
+    that it cannot leak into any other test in this process."""
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request._opener)
     return runpy.run_path(str(gate_file), run_name="r89_gate")
 
 
@@ -1932,4 +1939,113 @@ class TestTheSubjectPrinterR86h:
         assert completed.stdout == (
             "print-oidc-subject: FAIL: no OIDC token can be requested"
             " (the job needs id-token: write)\n"
+        )
+
+
+# --- S57: the gate follows no redirect, and sends its token once ---------------------------------
+
+
+class Recorder(http.server.BaseHTTPRequestHandler):
+    """A loopback stand-in for the API: answers ``status`` (with ``location``
+    for a 3xx) and records every request's path and Authorization header."""
+
+    status = 200
+    location = ""
+    seen: list[tuple[str, str | None]]
+
+    def do_GET(self) -> None:
+        self.seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(self.status)
+        if 300 <= self.status < 400:
+            self.send_header("Location", self.location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(environment_response()).encode()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: Any) -> None:
+        return
+
+
+@contextlib.contextmanager
+def recorder(status: int, location: str = "") -> Iterator[tuple[str, list[Any]]]:
+    seen: list[tuple[str, str | None]] = []
+    handler = type("Handler", (Recorder,), {"status": status, "location": location, "seen": seen})
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+TOKEN = "ghs_redirect_probe_token"
+PATH = "/repos/owner/draftsmith/environments/hosted-demo"
+
+
+class TestTheGateFollowsNoRedirectS57:
+    """``fetch`` is called with a loopback ``http://`` API URL; ``main()``
+    refuses any URL but ``https://`` before fetching, which is tested above."""
+
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    def test_s57_a_redirect_fails_the_gate_and_the_token_goes_once(
+        self, gate: dict[str, Any], status: int
+    ) -> None:
+        with (
+            recorder(200) as (target, elsewhere),
+            recorder(status, f"{target}{PATH}") as (
+                api,
+                seen,
+            ),
+        ):
+            answer = gate["fetch"](api, "owner/draftsmith", TOKEN)
+        assert answer == (status, b"")
+        assert seen == [(PATH, f"Bearer {TOKEN}")]
+        assert elsewhere == []
+        problems = gate["gate_problems"](*answer)
+        assert problems == [f"the environment hosted-demo could not be read (HTTP status {status})"]
+
+    def test_s57_a_redirect_within_the_same_server_is_not_followed_either(
+        self, gate: dict[str, Any]
+    ) -> None:
+        with recorder(301, "/repositories/1/environments/hosted-demo") as (api, seen):
+            answer = gate["fetch"](api, "owner/draftsmith", TOKEN)
+        assert answer == (301, b"")
+        assert seen == [(PATH, f"Bearer {TOKEN}")]
+
+    def test_s57_control_a_200_still_passes(self, gate: dict[str, Any]) -> None:
+        with recorder(200) as (api, seen):
+            status, body = gate["fetch"](api, "owner/draftsmith", TOKEN)
+        assert status == 200 and seen == [(PATH, f"Bearer {TOKEN}")]
+        assert gate["gate_problems"](status, body) == []
+
+    def test_s57_control_plain_urllib_would_follow_and_resend_the_token(self) -> None:
+        """The premise of S57: without the gate's handler, urllib follows the
+        redirect and sends the Authorization header again, to the new URL."""
+        with (
+            recorder(200) as (target, elsewhere),
+            recorder(302, f"{target}/elsewhere") as (
+                api,
+                seen,
+            ),
+        ):
+            opener = urllib.request.build_opener()
+            request = urllib.request.Request(
+                f"{api}{PATH}", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            with opener.open(request, timeout=10) as response:
+                assert response.status == 200
+        assert seen == [(PATH, f"Bearer {TOKEN}")]
+        assert elsewhere == [("/elsewhere", f"Bearer {TOKEN}")]
+
+    def test_s57_the_opener_the_gate_installs_does_not_outlive_the_test(self) -> None:
+        assert urllib.request._opener is None or not any(
+            type(handler).__name__ == "RefuseRedirects"
+            for handler in urllib.request._opener.handlers
         )
