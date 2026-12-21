@@ -57,6 +57,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import ssl
 import sys
 import urllib.error
@@ -295,7 +296,7 @@ def walk(transport: Transport) -> Walk:
             response = transport(method, path, body, headers)
         except TransportError as error:
             record.steps.append(Step(label, kind, None, expect, stage))
-            record.aborted = f"{label}: no HTTP answer ({error})"
+            record.aborted = f"{label}: no HTTP answer{_error_kind(error)}"
             return None
         record.steps.append(Step(label, kind, response, expect, stage))
         return response
@@ -384,12 +385,58 @@ def walk(transport: Transport) -> Walk:
     return record
 
 
+_ERROR_KIND = re.compile(r"[A-Z][A-Za-z]{0,60}(?:Error|Exception|Timeout)")
+
+
+def _error_kind(error: TransportError) -> str:
+    """`` (URLError)``-style detail, only when the message is an exception class name."""
+    text = str(error)
+    return f" ({text})" if _ERROR_KIND.fullmatch(text) else ""
+
+
 def _plain_id(value: str) -> bool:
     """Only an id that is safe to put in a path is used (it is never printed)."""
     return 0 < len(value) <= 64 and all(c in "0123456789abcdef-" for c in value)
 
 
 # --- Judgements: pure functions, each returning its problems (empty means pass) --------------
+
+
+# --- What a problem line may show (BUG-16) ------------------------------------------------------
+#
+# A problem line never quotes a value the deployment chose. A value received
+# from the deployment appears only when it is one of a closed set this script
+# defines (a stage name, CloudFront's own X-Cache forms, the app's two
+# Cache-Control values, an auth type) or a whole number; anything else is
+# replaced by fixed text, so no echoed session id, token or body can reach the
+# output, whose log is public.
+
+STAGE_NAMES: Final = frozenset({"INTERVIEW", "CANDIDATES", "SELECTION", "DESIGN", "COMPLETE"})
+CACHE_CONTROL_SHOWN: Final = frozenset({NO_STORE, "public, max-age=300, s-maxage=86400"})
+AUTH_TYPES_SHOWN: Final = frozenset({"AWS_IAM", "NONE"})
+_X_CACHE_SHOWN: Final = re.compile(
+    r"(?:Hit|RefreshHit|Miss|Error|Redirect|LambdaGeneratedResponse|FunctionGeneratedResponse)"
+    r" from cloudfront"
+)
+UNEXPECTED: Final = "an unexpected value"
+
+
+def _shown_stage(stage: object) -> str:
+    return str(stage) if stage is None or stage in STAGE_NAMES else UNEXPECTED
+
+
+def _shown_cache_control(values: Sequence[str]) -> str:
+    return repr(list(values)) if all(v in CACHE_CONTROL_SHOWN for v in values) else UNEXPECTED
+
+
+def _shown_x_cache(value: str) -> str:
+    return value if _X_CACHE_SHOWN.fullmatch(value) else UNEXPECTED
+
+
+def _shown_number(value: object) -> str:
+    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        return repr(value)
+    return "not a whole number"
 
 
 def is_cache_hit(x_cache: str | None) -> bool:
@@ -422,7 +469,7 @@ def judge_terraform_zip(body: bytes) -> list[str]:
     except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
         return ["terraform.zip does not unpack"]
     if set(names) != TERRAFORM_FILES or len(names) != len(TERRAFORM_FILES):
-        return [f"terraform.zip holds {names}, not {sorted(TERRAFORM_FILES)}"]
+        return [f"terraform.zip holds members other than exactly {sorted(TERRAFORM_FILES)}"]
     return []
 
 
@@ -450,7 +497,7 @@ def judge_walkthrough(record: Walk) -> list[str]:
             )
         if step.expect_stage is not None and _stage(step.response) != step.expect_stage:
             problems.append(
-                f"{step.label} left the session in {_stage(step.response)}, "
+                f"{step.label} left the session in {_shown_stage(_stage(step.response))}, "
                 f"not {step.expect_stage}"
             )
     generated = _json(record.response("POST .../deliverables"))
@@ -482,12 +529,17 @@ def judge_never_cached(record: Walk) -> list[str]:
             continue
         cache_control = step.response.values("cache-control")
         if cache_control != [NO_STORE]:
-            problems.append(f"{step.label}: Cache-Control is {cache_control}, not [{NO_STORE!r}]")
+            problems.append(
+                f"{step.label}: Cache-Control is {_shown_cache_control(cache_control)}, "
+                f"not [{NO_STORE!r}]"
+            )
         x_cache = step.response.values("x-cache")
         if len(x_cache) != 1:
             problems.append(f"{step.label}: no single X-Cache header ({len(x_cache)} found)")
         elif is_cache_hit(x_cache[0]):
-            problems.append(f"{step.label}: served from the edge cache ({x_cache[0]})")
+            problems.append(
+                f"{step.label}: served from the edge cache ({_shown_x_cache(x_cache[0])})"
+            )
     before = record.response("GET architecture.md before generation")
     after = record.response("GET architecture.md")
     if before is None or before.status != 409:
@@ -501,7 +553,8 @@ def judge_never_cached(record: Walk) -> list[str]:
     for after_step, expected, seen in record.stage_reads:
         if seen != expected:
             problems.append(
-                f"the session read right after {after_step} showed {seen}, not {expected}"
+                f"the session read right after {after_step} showed {_shown_stage(seen)}, "
+                f"not {expected}"
             )
     problems += judge_cache_control_static_hit(record.control)
     return problems
@@ -579,7 +632,9 @@ def judge_origin_lock(
     if url_config is None:
         problems.append("the Function URL configuration is missing")
     elif url_config.get("AuthType") != "AWS_IAM":
-        problems.append(f"the Function URL's AuthType is {url_config.get('AuthType')!r}")
+        auth_type = url_config.get("AuthType")
+        shown = repr(auth_type) if auth_type in AUTH_TYPES_SHOWN else "an unexpected value"
+        problems.append(f"the Function URL's AuthType is {shown}")
     if not isinstance(distribution_arn, str) or not distribution_arn.startswith("arn:"):
         problems.append("the distribution ARN is missing")
         distribution_arn = None
@@ -602,7 +657,9 @@ def judge_origin_lock(
         action = statement.get("Action")
         actions += [action] if isinstance(action, str) else ["<not one action>"]
     if sorted(actions) != sorted(POLICY_ACTIONS):
-        problems.append(f"the resource policy allows {sorted(actions)}")
+        problems.append(
+            f"the resource policy allows actions other than exactly {sorted(POLICY_ACTIONS)}"
+        )
     return problems
 
 
@@ -659,9 +716,8 @@ def judge_provider_lock(
     variables = environment.get("Variables") if isinstance(environment, dict) else None
     keys = sorted(variables) if isinstance(variables, dict) else None
     if keys != sorted(ENVIRONMENT_KEYS):
-        problems.append(
-            f"the function's environment keys are {keys}, not {sorted(ENVIRONMENT_KEYS)}"
-        )
+        shown = "None" if keys is None else f"not exactly {sorted(ENVIRONMENT_KEYS)}"
+        problems.append(f"the function's environment keys are {shown}")
     if not execution_role_arn or configuration.get("Role") != execution_role_arn:
         problems.append("the function's role is not the bootstrap's execution role")
     return problems
@@ -682,9 +738,14 @@ def judge_ceilings(
     wanted_concurrency = configured.get("reserved_concurrency")
     reserved = None if concurrency is None else concurrency.get("ReservedConcurrentExecutions")
     if not isinstance(reserved, int) or isinstance(reserved, bool) or not 1 <= reserved <= 10:
-        problems.append(f"reserved concurrency is {reserved!r}, not a whole number from 1 to 10")
+        problems.append(
+            f"reserved concurrency is {_shown_number(reserved)}, not a whole number from 1 to 10"
+        )
     elif reserved != wanted_concurrency:
-        problems.append(f"reserved concurrency is {reserved}, configured {wanted_concurrency!r}")
+        problems.append(
+            f"reserved concurrency is {_shown_number(reserved)}, "
+            f"configured {_shown_number(wanted_concurrency)}"
+        )
     description = None if table is None else table.get("Table")
     throughput = description.get("OnDemandThroughput") if isinstance(description, dict) else None
     for field_name, variable in (
@@ -694,8 +755,8 @@ def judge_ceilings(
         value = throughput.get(field_name) if isinstance(throughput, dict) else None
         if not _whole(value) or value != configured.get(variable):
             problems.append(
-                f"the table's {field_name} is {value!r}, "
-                f"configured {configured.get(variable)!r}"
+                f"the table's {field_name} is {_shown_number(value)}, "
+                f"configured {_shown_number(configured.get(variable))}"
             )
     status = None if ttl is None else ttl.get("TimeToLiveDescription")
     if not isinstance(status, dict) or status.get("TimeToLiveStatus") != "ENABLED":
@@ -711,8 +772,8 @@ def judge_ceilings(
     retention = matching[0].get("retentionInDays") if len(matching) == 1 else None
     if not _whole(retention) or retention != configured.get("log_retention_days"):
         problems.append(
-            f"the log group's retention is {retention!r}, "
-            f"configured {configured.get('log_retention_days')!r}"
+            f"the log group's retention is {_shown_number(retention)}, "
+            f"configured {_shown_number(configured.get('log_retention_days'))}"
         )
     return problems
 
@@ -743,6 +804,16 @@ def output_value(outputs: Mapping[str, Any] | None, name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+_HOSTNAME = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z0-9-]{1,63}")
+
+
+def shown_hostname(domain: str | None) -> str:
+    """The configured hostname as printed: only when it has a hostname's shape."""
+    if not domain:
+        return "none"
+    return domain if len(domain) <= 253 and _HOSTNAME.fullmatch(domain) else "(malformed)"
+
+
 def judge_custom_domain(
     configured_domain: str | None, custom_url: str | None, dns_pending: bool
 ) -> list[str]:
@@ -755,9 +826,12 @@ def judge_custom_domain(
             return ["a custom-domain URL was given but no custom hostname is configured"]
         return []
     if custom_url is None and not dns_pending:
-        return [f"the custom hostname {domain} is configured but was neither checked nor pending"]
+        return [
+            f"the custom hostname {shown_hostname(domain)} is configured "
+            "but was neither checked nor pending"
+        ]
     if custom_url is not None and custom_url.rstrip("/") != f"https://{domain}":
-        return [f"the custom-domain URL is not https://{domain}"]
+        return [f"the custom-domain URL is not https://{shown_hostname(domain)}"]
     return []
 
 
@@ -836,7 +910,7 @@ def run(
     preamble = []
     if dns_pending:
         preamble.append(
-            f"custom hostname NOT CHECKED: {domain or '(none configured)'} - "
+            f"custom hostname NOT CHECKED: {shown_hostname(domain)} - "
             "custom_domain_dns_pending=true (R87 L7)"
         )
     outcomes = public_checks(distribution_url, transport_for(distribution_url), digests)
@@ -880,7 +954,7 @@ def run(
     )
     premise = judge_custom_domain(domain, custom_url, dns_pending)
     if premise:
-        outcomes.append(Outcome("L7 custom hostname", domain or "none", premise))
+        outcomes.append(Outcome("L7 custom hostname", shown_hostname(domain), premise))
     elif custom_url is not None:
         for outcome in public_checks(custom_url, transport_for(custom_url), digests):
             outcomes.append(Outcome(f"L7 {outcome.check}", outcome.target, outcome.problems))
