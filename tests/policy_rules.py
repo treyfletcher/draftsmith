@@ -5,9 +5,10 @@ Two halves, kept apart on purpose:
 * **Rendering by R81's rule**, written from the spec's sentence and not from
   ``iam.tf``: every ``${name}`` is replaced by a JSON value — a string's
   contents inside a string, or a JSON array for ``${github_oidc_subjects}`` —
-  and the deploy document then loses ``CreateTaggedDistribution`` when
-  ``distribution_id`` is set and ``DemoCertificateRead`` when ``custom_domain``
-  is empty; before pinning the distribution renders as ``*``. The tests also
+  and the deploy document then loses ``CreateTaggedDistribution`` and
+  ``TagDistributionOnCreate`` (S53, 2026-12-21) when ``distribution_id`` is
+  set and ``DemoCertificateRead`` when ``custom_domain`` is empty; before
+  pinning the distribution renders as ``*``. The tests also
   evaluate ``iam.tf``'s own expressions (``tests/hcl_eval.py``) and require the
   two renderings to agree.
 * **Judging**: pure functions that return a list of problems for a rendered
@@ -37,6 +38,7 @@ EXECUTION_TEMPLATE = POLICIES / "execution-role.json.tftpl"
 PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
 ARRAY_PLACEHOLDERS = frozenset({"github_oidc_subjects"})
 CREATE_SID = "CreateTaggedDistribution"
+TAG_ON_CREATE_SID = "TagDistributionOnCreate"
 CERTIFICATE_SID = "DemoCertificateRead"
 
 
@@ -156,7 +158,7 @@ def render_text(text: str, values: Mapping[str, Any]) -> str:
 def drop_sids(document: dict[str, Any], context: Context) -> dict[str, Any]:
     dropped = set()
     if context.pinned:
-        dropped.add(CREATE_SID)
+        dropped |= {CREATE_SID, TAG_ON_CREATE_SID}
     if not context.hostname:
         dropped.add(CERTIFICATE_SID)
     result = copy.deepcopy(document)
@@ -300,6 +302,16 @@ DISTRIBUTION_ACTIONS = {
     ]
 }
 CREATE_DISTRIBUTION = "cloudfront:CreateDistribution"
+TAG_RESOURCE = "cloudfront:TagResource"
+#: S54 (owner, 2026-12-21): each in a statement of its own, under its condition.
+FUNCTION_URL_WRITES = {"lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"}
+ADD_PERMISSION = "lambda:AddPermission"
+FUNCTION_URL_CONDITION = {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+ADD_PERMISSION_CONDITION = {
+    "StringEquals": {"lambda:Principal": "cloudfront.amazonaws.com"},
+    "StringEqualsIfExists": {"lambda:FunctionUrlAuthType": "AWS_IAM"},
+}
+CREATE_ACTION_KEY = "cloudfront:CreateAction"
 CERTIFICATE_READS = {"acm:DescribeCertificate", "acm:ListTagsForCertificate"}
 STATE_OBJECT_ACTIONS = {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}
 
@@ -438,7 +450,8 @@ def deploy_resources(context: Context) -> dict[str, set[str]]:
     for action in DISTRIBUTION_ACTIONS:
         result[action] = {distribution}
     if not context.pinned:
-        result[CREATE_DISTRIBUTION] = {context.arn("cloudfront", "distribution/*", region=False)}
+        # S53: CreateDistribution supports no resource-level permission.
+        result[CREATE_DISTRIBUTION] = {"*"}
     if context.hostname:
         for action in CERTIFICATE_READS:
             result[action] = {context.certificate_arn}
@@ -447,6 +460,22 @@ def deploy_resources(context: Context) -> dict[str, set[str]]:
 
 def tag_condition(kind: str, context: Context) -> dict[str, Any]:
     return {"StringEquals": {f"aws:{kind}/project": context.name_prefix}}
+
+
+def request_tag_conditions(context: Context, *, on_create: bool = False) -> dict[str, Any]:
+    """S53: born with the demo's tag and no other key; for tagging, only on create."""
+    equals = {"aws:RequestTag/project": context.name_prefix}
+    if on_create:
+        equals[CREATE_ACTION_KEY] = "CreateDistributionWithTags"
+    return {"StringEquals": equals, "ForAllValues:StringEquals": {"aws:TagKeys": ["project"]}}
+
+
+def _condition_keys(condition: Any) -> set[str]:
+    if not isinstance(condition, Mapping):
+        return set()
+    return {
+        str(key) for block in condition.values() if isinstance(block, Mapping) for key in block
+    }
 
 
 def deploy_policy_problems(document: Mapping[str, Any], context: Context) -> list[str]:
@@ -475,10 +504,45 @@ def deploy_policy_problems(document: Mapping[str, Any], context: Context) -> lis
                 if resource not in allowed_resources[action]:
                     problems.append(f"{sid}: {action} on {resource} is outside its R83 scope")
         action_set = set(actions)
-        if action_set & DISTRIBUTION_ACTIONS and condition != tag_condition("ResourceTag", context):
-            problems.append(f"{sid}: a distribution action without the resource-tag condition")
-        if CREATE_DISTRIBUTION in action_set and condition != tag_condition("RequestTag", context):
-            problems.append(f"{sid}: CreateDistribution without the request-tag condition")
+        keys = _condition_keys(condition)
+        on_create = CREATE_ACTION_KEY in keys
+        if action_set & DISTRIBUTION_ACTIONS:
+            if on_create:
+                if action_set != {TAG_RESOURCE}:
+                    problems.append(f"{sid}: the create-action condition on more than TagResource")
+                if condition != request_tag_conditions(context, on_create=True):
+                    problems.append(f"{sid}: tagging on create without its three conditions")
+                if context.pinned:
+                    problems.append(f"{sid}: tagging on create after pinning")
+            elif condition != tag_condition("ResourceTag", context):
+                problems.append(f"{sid}: a distribution action without the resource-tag condition")
+        if TAG_RESOURCE in action_set and not on_create:
+            equals = (condition or {}).get("StringEquals", {})
+            if not isinstance(equals, Mapping) or "aws:ResourceTag/project" not in equals:
+                problems.append(
+                    f"{sid}: TagResource without a resource-tag or create-action condition"
+                )
+        if CREATE_DISTRIBUTION in action_set:
+            if action_set != {CREATE_DISTRIBUTION}:
+                problems.append(f"{sid}: CreateDistribution shares a statement")
+            if condition != request_tag_conditions(context):
+                problems.append(f"{sid}: CreateDistribution without the request-tag conditions")
+        if action_set & FUNCTION_URL_WRITES:
+            if not action_set <= FUNCTION_URL_WRITES:
+                problems.append(f"{sid}: Function URL writes share a statement")
+            if condition != FUNCTION_URL_CONDITION:
+                problems.append(f"{sid}: a Function URL write without the AWS_IAM condition")
+        if ADD_PERMISSION in action_set:
+            if action_set != {ADD_PERMISSION}:
+                problems.append(f"{sid}: AddPermission shares a statement")
+            if condition != ADD_PERMISSION_CONDITION:
+                problems.append(f"{sid}: AddPermission without the CloudFront principal condition")
+        if isinstance(condition, Mapping) and any(
+            "null" in str(operator).lower() and "aws:ResourceTag/project" in block
+            for operator, block in condition.items()
+            if isinstance(block, Mapping)
+        ):
+            problems.append(f"{sid}: a Null condition on aws:ResourceTag/project")
         if "iam:PassRole" in action_set and condition != {
             "StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}
         }:
@@ -492,11 +556,22 @@ def deploy_policy_problems(document: Mapping[str, Any], context: Context) -> lis
             ):
                 problems.append(f"{sid}: ListBucket not confined to the demo/ prefix")
         if condition is not None:
-            conditioned = {"iam:PassRole", "s3:ListBucket", CREATE_DISTRIBUTION}
+            conditioned = {
+                "iam:PassRole",
+                "s3:ListBucket",
+                CREATE_DISTRIBUTION,
+                ADD_PERMISSION,
+                *FUNCTION_URL_WRITES,
+            }
             if not action_set & (conditioned | DISTRIBUTION_ACTIONS):
                 problems.append(f"{sid}: an unexpected condition {condition}")
+            operators = {"StringEquals", "StringLike"}
+            if CREATE_DISTRIBUTION in action_set or on_create:
+                operators.add("ForAllValues:StringEquals")
+            if ADD_PERMISSION in action_set:
+                operators.add("StringEqualsIfExists")
             for operator in condition:
-                if operator not in {"StringEquals", "StringLike"}:
+                if operator not in operators:
                     problems.append(f"{sid}: condition operator {operator}")
                 if operator == "StringLike" and "s3:ListBucket" not in action_set:
                     problems.append(f"{sid}: StringLike outside the state-prefix listing")

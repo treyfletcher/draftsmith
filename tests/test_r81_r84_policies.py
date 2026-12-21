@@ -32,6 +32,7 @@ from .policy_rules import (
     STAGES,
     SUB,
     SUBJECTS,
+    TAG_ON_CREATE_SID,
     TRUST_TEMPLATE,
     Context,
     as_list,
@@ -119,9 +120,14 @@ class TestTemplatesR81:
         context = STAGES[name]
         sids = {s["Sid"] for s in statements(render_deploy(context))}
         assert (CREATE_SID in sids) is (not context.pinned)
+        assert (TAG_ON_CREATE_SID in sids) is (not context.pinned)  # S53, 2026-12-21
         assert (CERTIFICATE_SID in sids) is context.hostname
         raw = json.loads(render_text(DEPLOY_TEMPLATE.read_text(), context.deploy_values()))
-        assert {s["Sid"] for s in raw["Statement"]} - sids <= {CREATE_SID, CERTIFICATE_SID}
+        assert {s["Sid"] for s in raw["Statement"]} - sids <= {
+            CREATE_SID,
+            TAG_ON_CREATE_SID,
+            CERTIFICATE_SID,
+        }
 
     def test_r81_a_value_needing_escapes_still_renders_json_by_the_rule(self) -> None:
         """R81 says "a string's contents inside a string": a value with a
@@ -185,7 +191,7 @@ class TestIamTfAgreesWithTheRuleR81:
     @pytest.mark.parametrize("name", STAGE_NAMES)
     def test_ac34_iam_tf_drops_the_same_sids_under_the_same_conditions(self, name: str) -> None:
         context = STAGES[name]
-        expected = ([CREATE_SID] if context.pinned else []) + (
+        expected = ([CREATE_SID, TAG_ON_CREATE_SID] if context.pinned else []) + (
             [] if context.hostname else [CERTIFICATE_SID]
         )
         assert iam_tf_documents(context)["dropped"] == expected
@@ -274,6 +280,7 @@ class TestDeployPolicyR83:
         )
         assert star == sorted(
             [
+                "cloudfront:CreateDistribution",  # S53: no resource-level permission
                 "sts:GetCallerIdentity",
                 "logs:DescribeLogGroups",
                 "cloudfront:ListCachePolicies",
@@ -296,9 +303,10 @@ class TestPinningR92:
         create = statement(render_deploy(context), CREATE_SID)
         assert as_list(create["Action"]) == [CREATE_DISTRIBUTION]
         assert create["Condition"] == {
-            "StringEquals": {"aws:RequestTag/project": "draftsmith-demo"}
+            "StringEquals": {"aws:RequestTag/project": "draftsmith-demo"},
+            "ForAllValues:StringEquals": {"aws:TagKeys": ["project"]},
         }
-        assert create["Resource"] == "arn:aws:cloudfront::123456789012:distribution/*"
+        assert create["Resource"] == "*"  # S53, 2026-12-21
 
     @pytest.mark.parametrize("name", STAGE_NAMES)
     def test_ac34_every_other_distribution_action_only_under_the_resource_tag(
@@ -306,7 +314,9 @@ class TestPinningR92:
     ) -> None:
         document = render_deploy(STAGES[name])
         distribution_statements = [
-            s for s in statements(document) if set(as_list(s["Action"])) & DISTRIBUTION_ACTIONS
+            s
+            for s in statements(document)
+            if set(as_list(s["Action"])) & DISTRIBUTION_ACTIONS and s["Sid"] != TAG_ON_CREATE_SID
         ]
         assert len(distribution_statements) == 1
         (found,) = distribution_statements
@@ -874,4 +884,4 @@ class TestRenderingRefusesWhatR81DoesNotDescribe:
         could not be dropped by R81's rule, and Terraform would fail on it."""
         raw = json.loads(render_text(DEPLOY_TEMPLATE.read_text(), Context().deploy_values()))
         assert all(isinstance(s.get("Sid"), str) and s["Sid"] for s in raw["Statement"])
-        assert len(raw["Statement"]) == 14
+        assert len(raw["Statement"]) == 17  # S53 tag-on-create; S54 the two Lambda statements

@@ -394,12 +394,22 @@ DYNAMIC_SAMPLES = {
 }
 
 
+#: The one directory each root may hold besides ``.terraform/`` (R80 (e), S51).
+ROOT_DIRECTORIES = {"demo": frozenset({"tests"}), "bootstrap": frozenset({"policies"})}
+
+
 def root_file_problems(path: Path) -> list[str]:
     """Everything Terraform would load from the directory is something
     ``read_root`` reads: plain ``*.tf`` files only. JSON configuration,
     override files (merged into existing blocks, so they change a resource
-    without adding one) and automatic variable files are refused."""
-    allowed_directories = {"tests", "policies", ".terraform"}
+    without adding one) and automatic variable files are refused.
+
+    Directories are allowed per root (S51): the bootstrap's ``policies/``
+    (R81) and the demo's ``tests/`` (R80 (a)), plus the git-ignored
+    ``.terraform/`` cache. (Reviewer, 2026-12-21: this was one set for both
+    roots, so a ``tests/`` in the bootstrap or a ``policies/`` in the demo
+    passed.)"""
+    allowed_directories = ROOT_DIRECTORIES.get(path.name, frozenset()) | {".terraform"}
     problems = []
     for entry in sorted(path.iterdir()):
         name = entry.name
