@@ -654,6 +654,11 @@ def judge_origin_lock(
             problems.append(
                 f"policy statement {number} is not conditioned on this distribution's ARN alone"
             )
+        if _other_source_arn_operators(statement):
+            problems.append(
+                f"policy statement {number} names aws:SourceArn under an operator other than "
+                f"{', '.join(sorted(SOURCE_ARN_OPERATORS))}"
+            )
         action = statement.get("Action")
         actions += [action] if isinstance(action, str) else ["<not one action>"]
     if sorted(actions) != sorted(POLICY_ACTIONS):
@@ -690,14 +695,35 @@ def _principal_services(principal: Any) -> list[str]:
     return services
 
 
+#: The only condition operators under which an ``aws:SourceArn`` value pins the
+#: statement to that ARN. Negated (``…Not…``), ``…IfExists`` and set
+#: (``ForAnyValue:``/``ForAllValues:``) forms admit other callers (BUG-17).
+SOURCE_ARN_OPERATORS: Final = frozenset({"ArnLike", "ArnEquals", "StringEquals"})
+
+
+def _names_source_arn(keys: object) -> bool:
+    return isinstance(keys, dict) and any(str(k).lower() == "aws:sourcearn" for k in keys)
+
+
+def _other_source_arn_operators(statement: Mapping[str, Any]) -> bool:
+    """Whether any operator outside :data:`SOURCE_ARN_OPERATORS` names ``aws:SourceArn``."""
+    conditions = statement.get("Condition")
+    if not isinstance(conditions, dict):
+        return False
+    return any(
+        operator not in SOURCE_ARN_OPERATORS and _names_source_arn(keys)
+        for operator, keys in conditions.items()
+    )
+
+
 def _source_arns(statement: Mapping[str, Any]) -> list[str]:
-    """Every value any condition operator gives ``aws:SourceArn``."""
+    """Every value ``ArnLike``, ``ArnEquals`` or ``StringEquals`` gives ``aws:SourceArn``."""
     conditions = statement.get("Condition")
     found: list[str] = []
     if not isinstance(conditions, dict):
         return found
-    for keys in conditions.values():
-        if not isinstance(keys, dict):
+    for operator, keys in conditions.items():
+        if operator not in SOURCE_ARN_OPERATORS or not isinstance(keys, dict):
             continue
         for key, value in keys.items():
             if str(key).lower() == "aws:sourcearn":
