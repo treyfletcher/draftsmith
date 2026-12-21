@@ -390,9 +390,10 @@ pin the new distribution.
 
 The workflow is the only thing that applies this root in normal operation. Your
 own administrator credentials are needed for it when the first distribution
-create was refused (step 6) or a killed run left the state locked. Make sure no
-run of the workflow is queued, waiting for approval or in progress. From the
-repository root, at the commit the workflow last ran:
+create was refused (step 6), a killed run left the state locked, or you are
+[tearing the demo down](#tearing-the-demo-down). Make sure no run of the
+workflow is queued, waiting for approval or in progress. From the repository
+root, at the commit the workflow last ran:
 
 ```bash
 python3 hosting/build_package.py
@@ -433,16 +434,27 @@ directory with `terraform force-unlock <lock id>`, and dispatch again.
 | action | what it does |
 | --- | --- |
 | `deploy` | gate → variable check → build (R71) → verify, V0–V7 (R72) → assume the deploy role → `terraform init` and `apply` with `demo_enabled=true` → invalidate `/static/*` and wait → fetch the deployed configuration read-only → live smoke check (R87). |
-| `disable` | gate → variable check → build and verify (the root hashes the archive at plan time; the build is deterministic, so this changes no code) → assume the role → `apply` with `demo_enabled=false`. |
+| `disable` | gate → variable check → build and verify (the root hashes the archive at plan time) → assume the role → `apply` with `demo_enabled=false`. It runs from the head of `main`: if `main` has moved since the last deploy, it applies that code and configuration too, throttled to zero. |
 | `print-oidc-subject` | gate → print the job's OIDC `sub` claim. No role. |
 
 **Disable — the kill switch (R79).** `demo_enabled=false` sets the function's
 reserved concurrency to 0, so every invocation is throttled before any code
 runs, and disables the distribution. Everything else stays, including the
-table and its sessions until their TTL.
+table and its sessions until their TTL. Wait until the run has finished:
+GitHub keeps only one waiting run in the shared queue, so a run dispatched
+after yours takes its place. To stop the demo at once, use the two commands
+below.
 
 **Re-enable.** Dispatch `action=deploy`. It applies `demo_enabled=true` and runs
 the full smoke check.
+
+**What a run's log shows.** On a public repository anyone can read it. It holds
+no credential, token, session id or visitor text, but it does show the
+deployment's identifiers: Terraform prints the resources' names, the
+distribution's id and the Function URL (which refuses everyone but CloudFront),
+and GitHub prints each step's environment. The account id is masked only from
+the role step on; the steps before it print it inside the role ARNs and the
+bucket name. An account id is not a secret, but do not expect it to be hidden.
 
 **A failed smoke check** leaves the new version live and the run red; there is
 no automatic rollback. Read the failing lines, then either disable the demo or
@@ -453,7 +465,9 @@ safety property is not in force: disable first.
 
 Both of these run with your own administrator credentials, need no approval
 and no GitHub, and take effect at once. They are the only path that bypasses
-the approval gate (R89).
+the approval gate (R89). **First cancel any `deploy` run that is in progress,
+queued or waiting for approval**: all runs share one queue, and a deploy that
+finishes after these commands turns the demo back on.
 
 1. **Throttle the function to zero.**
 
@@ -477,6 +491,65 @@ The first stops all function and table cost within seconds; requests still
 reach CloudFront, which answers them with an error and still bills them. The
 second stops the edge as well, once the change has propagated (minutes).
 The next `deploy` undoes both, so dispatch one only when you mean to restart.
+
+## Tearing the demo down
+
+`disable` and the two commands above stop the demo; they delete nothing. To
+remove it for good, use your own administrator credentials and keep this order.
+**DNS goes first**: a record that still points at a deleted distribution lets
+someone else serve content from your hostname. Reject or cancel every run of
+the workflow, and dispatch none, before you start.
+
+1. **Remove the DNS records and the pinning.** Delete the `distribution_id`
+   line from `owner.tfvars`, then:
+
+   ```bash
+   cd ~/draftsmith-bootstrap
+   terraform apply -var-file=owner.tfvars
+   ```
+
+   The plan must destroy the two alias records at most (none without a custom
+   hostname) and change only the deploy role's policy. Check that the hostname
+   no longer resolves before you go on.
+2. **Destroy the demo.** Set up the private copy in
+   [Running `infra/demo` yourself](#running-infrademo-yourself), then:
+
+   ```bash
+   cd ~/draftsmith-demo-root
+   terraform destroy -var-file=demo.tfvars
+   ```
+
+   The plan must name the root's seven resources and nothing else. Disabling
+   and deleting the distribution takes several minutes. Every stored session
+   goes with the table.
+3. **Empty the state bucket.** Terraform refuses to delete a bucket that holds
+   objects, and this one keeps every version. In the S3 console, open
+   `draftsmith-demo-tfstate-<account id>` and choose **Empty**. Do this only
+   after step 2 has finished: the bucket holds the only record of what the demo
+   root owns.
+4. **Destroy the bootstrap.** If the bootstrap created GitHub's OIDC provider
+   and **any other repository** deploys to this account through it, make
+   Terraform forget the provider first, or that repository's deploys stop:
+
+   ```bash
+   cd ~/draftsmith-bootstrap
+   terraform state rm 'aws_iam_openid_connect_provider.github[0]'
+   ```
+
+   Then, reading the plan before you type `yes`:
+
+   ```bash
+   terraform destroy -var-file=owner.tfvars
+   ```
+
+   This removes both roles, the state bucket, the origin access control, the
+   demo budget, and the certificate with its validation record. It does not
+   touch the hosted zone.
+5. **On GitHub**, delete the `hosted-demo` environment and its variables; the
+   workflow's gate then fails every run.
+
+The `project` cost-allocation tag stays active: it is an account-wide setting
+other reports may use.
 
 ## Cost and abuse ceilings
 
@@ -597,8 +670,8 @@ Its permissions (R83, R92) are confined to the demo's own resources by name or
 ARN, and the distribution by the `project` tag and — after the second
 bootstrap application — by its ARN. Before pinning it may create a
 distribution only if the distribution is born with the `project` tag and no
-other tag key, and it may add tags to a distribution only as part of that
-create call — never add the demo's tag to an existing distribution (R92).
+other tag key. It may change the tags of a distribution that already carries
+the demo's tag, and can never add that tag to one that does not (R92).
 
 **It can:** read and write the Terraform state under `demo/` in the state
 bucket; create, update and delete the demo function `draftsmith-demo`; create

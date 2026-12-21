@@ -782,3 +782,67 @@ class TestTheBootstrapStepsR88:
         head, tail = text[: text.index(after)], text[text.index(after) :]
         assert old in tail, old
         assert bootstrap_step_problems(head + tail.replace(old, new, 1)) != []
+
+
+# --- Stopping and tearing down (R88): what the commands above depend on ------------------------
+
+
+def teardown_problems(text: str) -> list[str]:
+    """The teardown's order (DNS, demo, state, bootstrap) and its safeguards;
+    and that the direct stop commands and ``disable`` say what undoes them."""
+    body = whole_section(text, "## Tearing the demo down")
+    problems = []
+    steps = [
+        "Delete the `distribution_id`\n   line from `owner.tfvars`",
+        "terraform apply -var-file=owner.tfvars",
+        "terraform destroy -var-file=demo.tfvars",
+        "choose **Empty**",
+        "terraform state rm 'aws_iam_openid_connect_provider.github[0]'",
+        "terraform destroy -var-file=owner.tfvars",
+    ]
+    positions = [body.find(step) for step in steps]
+    problems += [f"no {s!r}" for s, i in zip(steps, positions, strict=True) if i < 0]
+    if positions != sorted(positions):
+        problems.append("the steps are out of order")
+    if 'resource "aws_iam_openid_connect_provider" "github"' not in root_text(BOOTSTRAP):
+        problems.append("the provider's address is not the bootstrap's")
+    stop = whole_section(text, "### Stopping the demo without the pipeline")
+    cancel = stop.find("First cancel any `deploy` run")
+    if not 0 <= cancel < stop.find("aws lambda put-function-concurrency"):
+        problems.append("the stop commands do not say to cancel a deploy first")
+    if "this changes no code" in text:
+        problems.append("disable is said to change no code, whatever main holds")
+    return problems
+
+
+TEARDOWN_BREAKS = {
+    "dns-left-pointing": (
+        "Delete the `distribution_id`\n   line from `owner.tfvars`, then",
+        "Then",
+    ),
+    "the-shared-provider-destroyed": (
+        "   terraform state rm 'aws_iam_openid_connect_provider.github[0]'\n",
+        "",
+    ),
+    "bootstrap-before-demo": (
+        "terraform destroy -var-file=demo.tfvars",
+        "terraform destroy -var-file=owner.tfvars",
+    ),
+    "a-running-deploy": ("First cancel any `deploy` run", "Leave any `deploy` run"),
+    "disable-changes-nothing": (
+        "at plan time) → assume the role",
+        "at plan time; this changes no code) → assume the role",
+    ),
+}
+
+
+class TestTeardownR88:
+    def test_r88_the_order_and_the_safeguards(self) -> None:
+        assert teardown_problems(hosted()) == []
+
+    @pytest.mark.parametrize("case", list(TEARDOWN_BREAKS))
+    def test_r88_control_a_broken_teardown_is_seen(self, case: str) -> None:
+        old, new = TEARDOWN_BREAKS[case]
+        text = hosted()
+        assert old in text, old
+        assert teardown_problems(text.replace(old, new, 1)) != []
