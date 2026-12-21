@@ -5,50 +5,37 @@ Spec: `docs/specs/draftsmith-hosted-demo.md` (APPROVED; increment 8 as amended t
 
 ## Summary
 
-This increment is the last code of the hosted demo. It adds the deploy workflow
-with its approval gate (T25) and the operations document with a README section
-(T27). The live smoke check (T26) is **written and checked by hand but not
-committed**, because an existing test blocks it (below). T28 and T29, the live
-deployments, are the owner's steps after merge.
+The last code of the hosted demo: the deploy workflow with its approval gate
+(T25), the live smoke check (T26) and the operations document with a README
+section (T27). T28 and T29, the live deployments, are the owner's steps after
+merge.
 
-New: `.github/workflows/deploy.yml`, `docs/HOSTED.md`. Changed: `README.md`
-(one new section; two sentences made true for hosted mode). `ci.yml`,
-`pyproject.toml`, `draftsmith/`, `hosting/`, `infra/` and every test file are
-unchanged. Nothing here deployed anything or called AWS or the GitHub API.
+New: `.github/workflows/deploy.yml`, `hosting/smoke.py`, `docs/HOSTED.md`.
+Changed: `README.md` (one new section; two sentences made true for hosted
+mode) and `pyproject.toml` (`[tool.mypy] files` is now
+`["draftsmith", "hosting"]`). `ci.yml`, the `package` job, `draftsmith/`,
+`infra/` and every test file are unchanged by the coder. Nothing here deployed
+anything or called AWS or the GitHub API.
 
-**Read this before the coverage table.**
+**History of this PR.** T26 was first blocked: the R66 test forbade any
+mention of the signed-payload header anywhere under `hosting/`, but A14 and
+R87 require the smoke check to send it. The PM ruled on 2026-12-21
+(`596f430`). R66's "server" is the archive's code. Strict mypy covers all of
+`hosting/` through `[tool.mypy] files`. The gate is ratified as built. The
+tester narrowed the two tests (`fa5c381`). `smoke.py` then landed together
+with the `pyproject.toml` change (`4823df2`), unchanged from the version
+checked while it was blocked. The runbook follows the same day's rulings
+(`64ed57d`). The cost tag is activated by hand with
+`aws ce update-cost-allocation-tags-status …` and confirmed with
+`aws ce list-cost-allocation-tags …` (S52). The deploy role can reserve the
+account's shared Lambda concurrency, and cannot make the Function URL public
+(S54). Before pinning, it can tag a distribution only while creating it (S53).
 
-- **T26 is blocked by an existing test — PR not mergeable until ruled on.**
-  `tests/test_r66_page_digest.py::TestTheServerNeitherRequiresNorReadsTheHeader::test_r66_no_shipped_python_mentions_the_header`
-  fails if any `*.py` under `hosting/` contains `amz-content`, case-insensitive.
-  It was written for increment 6, when `hosting/` held only the entry module.
-  But A14 says the smoke check "must send it too": through CloudFront an
-  unsigned POST is refused, so without the header L1 cannot pass live. So
-  `hosting/smoke.py` cannot both meet R87/A14 and pass that test. Spelling the
-  header name so a text search misses it would dodge the guard, so I didn't.
-  Per the standing rule I stopped on T26 and did not edit the test. With the
-  finished `smoke.py` in place the full suite gives exactly one failure, this
-  test (`assert ['smoke.py'] == []`), and no change to the collected count.
-  A likely ruling is to scope the test to the shipped archive's modules
-  (`hosting/lambda_handler.py` and the package) rather than all of
-  `hosting/`. The intent ("the *server* neither requires nor reads") still
-  holds, because `smoke.py` is a client and is not in the archive (R71). The
-  finished file is at `/tmp/ds-i8-T26/smoke.py` in the coder's sandbox, ready
-  to commit as `feat(T26)` once ruled. `deploy.yml` already calls it, so until
-  T26 lands a dispatched deploy would apply and then fail red at the smoke
-  step.
-- **Strict mypy for `smoke.py`: increment 8's text is silent.** The amendment
-  of 2026-12-19 says the `package` job's mechanism "is expected for
-  `hosting/smoke.py` when increment 8 is ruled on". That mechanism is blocked:
-  `tests/test_infra_package_ci_wiring.py` pins the job's commands exactly
-  (`PACKAGE_COMMANDS`, `test_r73_the_command_is_the_steps`), and
-  `tests/test_r68_r69_boundaries.py` pins `[tool.mypy] files`. So `ci.yml` is
-  unchanged and needs a ruling. The file passes
-  `python -m mypy --strict hosting/smoke.py` on 3.11 and 3.13, and ruff.
-- **Nothing ran against AWS or GitHub.** The workflow has never executed.
-  Terraform is not installed here. Its gate, print-subject and
-  variable-check programs were extracted from the YAML and run against canned
-  inputs and stub HTTP answers only.
+**Nothing ran against AWS or GitHub.** The workflow has never executed, and
+Terraform is not installed in the build sandbox. The gate, print-subject and
+variable-check programs were extracted from the YAML and run against canned
+inputs and stub HTTP answers. `smoke.py` was run in-process against a hosted
+app over the DynamoDB double, and against stub transports.
 
 ## Requirements coverage
 
@@ -63,11 +50,11 @@ unchanged. Nothing here deployed anything or called AWS or the GitHub API.
 | R86 (g) | job `disable` | gate → variable check → build and verify (A-o3) → assume → init → plan and apply with `demo_enabled=false`. |
 | R86 (h) | job `print-oidc-subject`, step 1 | Requests a token from `ACTIONS_ID_TOKEN_REQUEST_URL` with `audience=sts.amazonaws.com` and prints only the decoded `sub` claim. On failure it prints a fixed line. It assumes no role and never prints the token or the request bearer (shown on a stub). |
 | R86, last sentence | `ci.yml` | Unchanged: no credential, no OIDC permission. |
-| R87 | `hosting/smoke.py` — **not committed (blocked; see Summary)** | Written and checked by hand; see "Smoke results" in the coder's report. The workflow passes `--evidence-dir`, `--distribution-url`, `--function-url`, and either `--custom-domain-url` or `--custom-domain-dns-pending`. |
+| R87 | `hosting/smoke.py` | Standard library only. `walk(transport)` drives one session through any `(method, path, body, headers) -> Response` callable and sends `x-amz-content-sha256` with the SHA-256 of the exact body on every POST (A14). The pure judgements are `judge_walkthrough` (L1); `judge_never_cached` with its five-try static-hit control (L2); `judge_origin_lock` (L3); `judge_provider_lock` (L4); `judge_ceilings`, which compares against the applied plan's variables (L5); `judge_fonts` and `judge_headers` (L6); and `judge_custom_domain` (L7's premise). `run()` composes them. Missing evidence fails the check that needs it. Each check prints one line, never a session id, transcript text or body, and the script exits 1 naming every failed check. With `--custom-domain-dns-pending` the first line says the hostname was not checked. The workflow passes `--evidence-dir`, `--distribution-url`, `--function-url`, and either `--custom-domain-url` or `--custom-domain-dns-pending`. Under `mypy --strict` through `[tool.mypy] files`. |
 | R88 | `docs/HOSTED.md`; `README.md` "Hosted demo" | Every item R88 and AC33 list. The checks I ran: every variable of both roots, and all seven environment variables, appear in backticks. The ceiling figures were recomputed from the Terraform defaults (13,392,000 s; 6,696,000 GB-s; 133,920,000 invocations; 66,960,000 WRU; 133,920,000 RRU; 2.16 GB per day). Both stop commands are present. The unbounded CloudFront row is in the table. 5 USD appears only as "a suggestion". README: the pinned sentence "only environment variables draftsmith reads" is kept and scoped to provider selection inside the package, and the entry module's extra variable is named. The "no persistence layer" clause is gone, because a DynamoDB store now exists. |
 | R89 | `deploy.yml` top-level `env: R89_GATE_PROGRAM`, run as step 0 of every job with `python3 -I -c "$R89_GATE_PROGRAM"` | **Judgement**: `gate_problems(status: int, body: bytes) -> list[str]`, pure, where an empty list means pass. It fails unless: HTTP 200; a JSON object whose `name` is `hosted-demo`; at least one `protection_rules[]` entry of `type == "required_reviewers"` whose `reviewers` holds at least one `{type: User or Team, reviewer: non-empty object}`; and `deployment_branch_policy` is an object with `protected_branches is True` or `custom_branch_policies is True` (`null` means all branches). Not JSON, not an object, any other status, and "no answer" (status 0) all fail. `main()` also refuses a `GITHUB_REF` other than `refs/heads/main` (A-o4), a malformed `GITHUB_REPOSITORY` or `GITHUB_API_URL`, a missing token, and a body over 1 MiB. Runs on the runner's `python3` before checkout, so nothing is built or assumed first. |
 
-Tasks: T25 `5a299bf`, T27 `9c118a6`, T26 not committed.
+Tasks: T25 `5a299bf`; T26 `4823df2`; T27 `9c118a6`, then `64ed57d` for the 2026-12-21 rulings.
 
 ## Assumptions
 
@@ -175,29 +162,13 @@ these was re-checked here.
 - **The status of an unsigned Function URL request**: assumed 403 (A27); L3
   asserts it.
 
-**(c) Implemented, but possibly wrong.**
+**(c) Implemented, but possibly wrong.** Ratified 2026-12-21 (R89): the gate
+accepts protected branches as well as selected branches, it does not examine
+`can_admins_bypass`, and it lives in `env.R89_GATE_PROGRAM`. Nothing is
+outstanding.
 
-- The gate passes a branch policy of **protected branches** as well as one of
-  selected branches, because R89 asks only for "not all branches".
-  "Protected branches" does not by itself mean `main` only. The trust policy's
-  `ref` condition and A-o4 still confine runs to `main`.
-- The gate does not look at `can_admins_bypass`. An administrator can bypass
-  the reviewer rule, and here the administrator is the owner, so this changes
-  nothing for an attacker who does not already control the owner's account.
-- The gate program sits in a YAML string, so neither CI's ruff nor its mypy
-  sees it. I checked it by extracting it (above). The tester may want a guard
-  that extracts and type-checks it.
-
-**(d) Existing tests that blocked me.**
-
-- `tests/test_r66_page_digest.py::…::test_r66_no_shipped_python_mentions_the_header`
-  blocks T26 (see Summary).
-- `tests/test_infra_package_ci_wiring.py` (`PACKAGE_COMMANDS`,
-  `test_r73_the_command_is_the_steps`) and
-  `tests/test_r68_r69_boundaries.py::…::test_r69_strict_mypy_covers_the_entry_module`
-  leave no permitted place for a strict-mypy step on `smoke.py` in CI (see
-  Summary). This is not a red test, only an unmet expectation that needs a
-  ruling.
+**(d) Existing tests that blocked me.** Resolved: `fa5c381` narrowed the R66
+test and the mypy-scope test, as R66 and Dependencies → Ordering now say.
 
 ## How to run it
 
@@ -211,9 +182,10 @@ python -m ruff check . && python -m mypy
 
 The workflow itself runs only on GitHub, dispatched by hand from `main` after
 merge, and only once the owner has done steps 1–5 of `docs/HOSTED.md` ("First
-deployment: the numbered procedure"). T28 (first deploy) and T29 (second
-bootstrap application and second deploy) are those steps 6–9, with their logs
-attached to the increment's test report (AC32, AC37).
+deployment: the numbered procedure"). T28 is step 6, the first deploy. T29 is
+steps 7–10: the manual cost-tag activation, the second bootstrap application,
+the second deploy and the Cost Explorer check. Their logs are attached to the
+increment's test report (AC32, AC37).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
