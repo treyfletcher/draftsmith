@@ -555,10 +555,19 @@ class TestL3OriginLock:
         strict=True,
         reason="BUG-17: L3 collects aws:SourceArn under any condition operator, so a "
         "statement conditioned ArnNotLike/ArnNotEquals/StringNotEquals on this distribution's "
-        "ARN - which admits every distribution but this one - is judged 'conditioned on this "
-        "distribution's ARN'",
+        "ARN - which admits every distribution but this one - or ArnLikeIfExists (which admits "
+        "a request with no source ARN) is judged 'conditioned on this distribution's ARN'",
     )
-    @pytest.mark.parametrize("operator", ["ArnNotLike", "ArnNotEquals", "StringNotEquals"])
+    @pytest.mark.parametrize(
+        "operator",
+        [
+            "ArnNotLike",
+            "ArnNotEquals",
+            "StringNotEquals",
+            "ForAnyValue:ArnNotLike",
+            "ArnLikeIfExists",
+        ],
+    )
     def test_bug17_l3_refuses_a_negated_source_arn_condition(
         self, smoke: ModuleType, operator: str
     ) -> None:
