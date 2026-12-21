@@ -22,6 +22,7 @@ import json
 import re
 import sys
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import redirect_stdout
@@ -249,6 +250,19 @@ def replace_step(record: Any, label: str, **changes: Any) -> Any:
     raise AssertionError(label)
 
 
+def corrupt_zip() -> bytes:
+    """The right three names, with one member's compressed data overwritten."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in ZIP_ENTRY_ORDER:
+            archive.writestr(name, "resource text " * 50)
+        offset = archive.infolist()[0].header_offset
+    body = bytearray(buffer.getvalue())
+    data = offset + 30 + len(ZIP_ENTRY_ORDER[0])
+    body[data : data + 8] = b"\xff" * 8
+    return bytes(body)
+
+
 def zip_of(names: list[str]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -283,6 +297,11 @@ L1_BREAKS = {
         "cost-estimate.md was not downloaded",
     ),
     "zip-not-a-zip": ("GET terraform.zip", {"body": b"PK no"}, "terraform.zip does not unpack"),
+    "zip-corrupt-data": (
+        "GET terraform.zip",
+        {"body": corrupt_zip()},
+        "terraform.zip does not unpack",
+    ),
     "zip-extra-file": (
         "GET terraform.zip",
         {"body": zip_of([*ZIP_ENTRY_ORDER, "terraform/extra.tf"])},
@@ -447,6 +466,17 @@ L3_BREAKS: dict[str, tuple[dict[str, Any], str]] = {
             )
         },
         "is not for cloudfront.amazonaws.com alone",
+    ),
+    "source-arn-not-a-string": (
+        {
+            "policy": policy_answer(
+                URL,
+                policy_statement(
+                    "lambda:InvokeFunction", Condition={"ArnLike": {"AWS:SourceArn": 5}}
+                ),
+            )
+        },
+        "is not conditioned on this distribution's ARN alone",
     ),
     "principal-two-services": (
         {
@@ -816,6 +846,7 @@ class TestL6AssetsAndHeaders:
             (["includeSubDomains; max-age=31536000"], True),
             (["max-age=31535999"], False),
             (["max-age=abc"], False),
+            (["max-age=\u00b2"], False),  # a digit to str.isdigit, not to int()
             (["includeSubDomains"], False),
             ([], False),
         ],
@@ -1158,6 +1189,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/elsewhere")
             self.end_headers()
             return
+        if self.path == "/stalls":
+            self.send_response(502)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"partial")
+            time.sleep(1.0)  # longer than the test's timeout: the rest never comes
+            return
         self.send_response(200)
         self.send_header("X-Twice", "a")
         self.send_header("X-Twice", "b")
@@ -1202,6 +1240,16 @@ class TestHttpsTransport:
         with pytest.raises(smoke.TransportError) as raised:
             smoke.https_transport(dead)("GET", "/", None, {})
         assert str(raised.value) == "URLError"
+
+    def test_r87_an_error_answer_whose_body_stalls_is_a_transport_error(
+        self, smoke: ModuleType, loopback: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A 502 whose body never finishes stops the walk with a named problem;
+        it used to leave the script as a traceback naming no failed check."""
+        monkeypatch.setattr(smoke, "TIMEOUT_SECONDS", 0.3)
+        with pytest.raises(smoke.TransportError) as raised:
+            smoke.https_transport(loopback)("GET", "/stalls", None, {})
+        assert str(raised.value) == "TimeoutError"
 
     def test_r87_the_real_transport_verifies_certificates(self, smoke: ModuleType) -> None:
         source = SMOKE.read_text(encoding="utf-8")

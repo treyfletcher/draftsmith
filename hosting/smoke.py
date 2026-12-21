@@ -63,6 +63,7 @@ import sys
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,12 +193,14 @@ def https_transport(base_url: str) -> Transport:
             headers={"User-Agent": "draftsmith-smoke", **headers},
         )
         try:
-            with opener.open(request, timeout=TIMEOUT_SECONDS) as answer:
+            try:
+                answer = opener.open(request, timeout=TIMEOUT_SECONDS)
+            except urllib.error.HTTPError as error:
+                answer = error  # a 3xx, 4xx or 5xx is an answer too, read like any other
+            with answer:
                 return Response(
                     int(answer.status), _header_map(answer.headers), answer.read(MAX_BODY)
                 )
-        except urllib.error.HTTPError as error:
-            return Response(int(error.code), _header_map(error.headers), error.read(MAX_BODY))
         except Exception as error:  # reported by class name only, never its text
             raise TransportError(type(error).__name__) from None
 
@@ -466,7 +469,7 @@ def judge_terraform_zip(body: bytes) -> list[str]:
             names = sorted(archive.namelist())
             for name in names:
                 archive.read(name)
-    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, ValueError, RuntimeError):
         return ["terraform.zip does not unpack"]
     if set(names) != TERRAFORM_FILES or len(names) != len(TERRAFORM_FILES):
         return [f"terraform.zip holds members other than exactly {sorted(TERRAFORM_FILES)}"]
@@ -596,7 +599,9 @@ def hsts_holds(values: Sequence[str]) -> bool:
     for directive in values[0].split(";"):
         name, _, value = directive.strip().partition("=")
         if name.lower() == "max-age":
-            return value.isdigit() and int(value) >= HSTS_MIN_MAX_AGE
+            return re.fullmatch(r"[0-9]{1,18}", value) is not None and (
+                int(value) >= HSTS_MIN_MAX_AGE
+            )
     return False
 
 
@@ -727,7 +732,7 @@ def _source_arns(statement: Mapping[str, Any]) -> list[str]:
             continue
         for key, value in keys.items():
             if str(key).lower() == "aws:sourcearn":
-                found += [value] if isinstance(value, str) else [str(v) for v in value]
+                found += [str(v) for v in value] if isinstance(value, list) else [str(value)]
     return found
 
 
