@@ -9,7 +9,8 @@
 Reviewer: pr-reviewer-agent
 Date: 2026-12-21
 Diff reviewed: `git diff eb5a0e8 df0134f` (44 files, +13,944 / −28, about 1,150 new tests). The four increment-6 review commits it carried were reviewed then; I read them here as context only.
-Final state at the branch head: **5,295 collected; 5,285 passed, 6 skipped, 4 deselected** on Python 3.11, 3.12 and 3.13 · browser 74 passed · `ruff check .` clean · `mypy` strict clean (38 source files) · `python -m mypy --strict hosting/build_package.py hosting/verify_package.py` clean.
+Updated 2026-12-21, after the PM's and the owner's rulings on S52–S55 (`ec4448d`): B3, I3 and I4 are now fixed as ruled; see "Rulings implemented".
+Final state at the branch head: **5,344 collected; 5,334 passed, 6 skipped, 4 deselected** on Python 3.11, 3.12 and 3.13 · browser 74 passed · `ruff check .` clean · `mypy` strict clean (38 source files) · `python -m mypy --strict hosting/build_package.py hosting/verify_package.py` clean.
 
 Nothing is deployed yet; the first deploy follows increment 8. This
 increment decides what that deploy may do, so most of my time went to the
@@ -20,8 +21,12 @@ whether or not the code is right.
 
 ## Verdict
 
-**REQUEST CHANGES** (before merge). After my fixes, one [BLOCKER] is still
-open, and it needs a PM decision.
+**REQUEST CHANGES** (before merge). After my fixes, one [BLOCKER] was still
+open, and it needed a PM decision. *Update, 2026-12-21:* the PM ruled on it
+(S52) and on S53; the owner said yes to S54. All three are now implemented
+on this branch, so no [BLOCKER] or [IMPROVE] remains open. What is left is
+listed under "Before the first deploy": things only a real AWS account can
+confirm, each failing closed.
 
 - **Application and infrastructure code.** The Terraform is close to the spec
   everywhere I checked: every ARN format, every action name and the GitHub
@@ -36,43 +41,65 @@ open, and it needs a PM decision.
     the one 3.11 judged.
   - An archive whose local header disagreed with its central directory ended
     the verifier in a traceback instead of a named rule line.
-- **Bootstrap — one [BLOCKER], open.** It manages the cost-allocation tag in
+- **Bootstrap — one [BLOCKER], fixed after the ruling (`6ea7324`).** It managed the cost-allocation tag in
   a way that switches the tag **off for the whole account** when the owner
   follows R92's own procedure: re-applying unpinned to replace the
   distribution. After that the demo budget sees nothing, without any
   warning. It is not fixed because every fix is a design choice the spec
-  does not make (**S52**).
+  did not make (**S52**); the PM chose option (a).
 - **Two deploy-viability risks to settle before the first deploy.** Neither
   can be verified without AWS. Both fail closed: the deploy is refused, and
   nothing gets more access than it should. See **S53** and
   "Before the first deploy".
 
-> **Disclosure: I edited a test the tester wrote.** One commit (`79ecc59`)
-> edits `tests/test_r74_r92_absences.py`. It fixes a real defect in
-> `root_file_problems`, which let both roots hold each other's directories,
-> against S51. The edit narrows the allowed set and keeps every existing
-> assertion. Below I show the two cases it let through. No other
-> tester-written file was touched; every other test I added is in a new file.
+> **Disclosure: I edited tests the tester wrote.**
+> - `79ecc59` edits `tests/test_r74_r92_absences.py`. It fixes a real defect
+>   in `root_file_problems`, which let both roots hold each other's
+>   directories, against S51. The edit narrows the allowed set and keeps
+>   every existing assertion. Below I show the two cases it let through.
+> - After the 2026-12-21 rulings, three more tester-written files change
+>   because the spec they pin changed, not because they were wrong:
+>   - `tests/test_r81_r92_bootstrap_root.py` (`6ea7324`, S52): the retired
+>     resource leaves `INVENTORY` and `COUNTED`; `inventory_problems` admits
+>     exactly one `removed` block, judged by the new
+>     `removed_block_problems`; the activation test is replaced by one for
+>     the `removed` block.
+>   - `tests/policy_rules.py` (`7dc41c4` S53, `278a2f7` S54): the judgement
+>     now holds the ruled conditions exactly. No earlier rule is relaxed. The
+>     one widening is the permitted operators: `ForAllValues:StringEquals`
+>     only on the two create statements, and `StringEqualsIfExists` only on
+>     `AddPermission`, as ruled.
+>   - `tests/test_r81_r84_policies.py` (`7dc41c4`, `278a2f7`): it now expects
+>     three dropped Sids when pinned, create on `"*"`, `CreateDistribution`
+>     among the unscoped actions, and 17 statements. The tag-on-create
+>     statement is excluded from the "one resource-tag distribution
+>     statement" test.
+>
+> Every other test I added is in a new file.
 
 ## Summary by tag
 
 | Tag | Count | Items |
 | --- | --- | --- |
-| [BLOCKER] | 3 | V0 verdict depends on the interpreter (S49) ✅; the verifier ends in a traceback, and misses local/central name mismatches and a file that is also a directory (S50) ✅; un-pinning deactivates the account's `project` cost-allocation tag (S52) — **open** |
-| [IMPROVE] | 4 | AC28's 2026-12-21 samples were missing `README.md` ✅; `root_file_problems` allows each root the other's directory ✅; `CreateDistribution` takes no resource ARN, and tag-on-create may be refused (S53) — open, settle before the first deploy; the deploy role could make the Function URL public, a condition-key question for the owner (S54) — open |
+| [BLOCKER] | 3 | V0 verdict depends on the interpreter (S49) ✅; the verifier ends in a traceback, and misses local/central name mismatches and a file that is also a directory (S50) ✅; un-pinning deactivates the account's `project` cost-allocation tag (S52) ✅ `6ea7324` |
+| [IMPROVE] | 4 | AC28's 2026-12-21 samples were missing `README.md` ✅; `root_file_problems` allows each root the other's directory ✅; `CreateDistribution` takes no resource ARN, and tag-on-create may be refused (S53) ✅ `7dc41c4`; the deploy role could make the Function URL public (S54) ✅ `278a2f7` |
 | [NIT] | 4 | the builder's pip reads ambient pip configuration; `judge_v7` prefix test has no separator; the `package` job's mypy is unpinned; destroying the bootstrap deletes the account's GitHub OIDC provider |
 | [PRAISE] | 5 | the rendering rule and its cross-check against `iam.tf`; an evaluator that refuses what it cannot follow; V7 fails rather than skips; the deploy policy's ARNs and the `ref` key are right; the record guard counts its records |
 
-Four `review:` commits, one concern each, each with its own tests:
+Seven `review:` commits, one concern each, each with its own tests:
 
 ```
 d321b09 review: V0 refuses a Unicode Path extra field, the same on 3.11-3.13 (S49)
 b330480 review: V0 names a local/central name mismatch and a file that is a directory (S50)
 bfb0c51 review: AC28's 2026-12-21 samples for R80 (e) (S51)
 79ecc59 review: R80 (e) allows each root only its own directory (S51)
+6ea7324 review: Terraform never manages the cost-allocation tag (S52)
+7dc41c4 review: the before-pinning distribution grants as ruled (S53)
+278a2f7 review: the deploy role cannot make the Function URL public (S54)
 ```
 
-A fifth commit holds this document and its PR-comment version.
+Two `docs:` commits hold this document and its PR-comment version
+(`b6b6e09`, and the update after the rulings).
 
 ---
 
@@ -186,7 +213,7 @@ decompressing anything:**
 - each of the V2, V4 and V6 read guards removed: 3, 2 and 2;
 - the V7 extraction guard removed: 1.
 
-### B3 — open: un-pinning switches off the account's `project` cost-allocation tag (S52) — `infra/bootstrap/billing.tf:51-56`
+### B3 ✅ `6ea7324` (after the S52 ruling): un-pinning switches off the account's `project` cost-allocation tag (S52) — `infra/bootstrap/billing.tf:51-56`
 
 **What happens.**
 
@@ -232,8 +259,29 @@ make:
 - (c) Add `lifecycle { prevent_destroy = true }` and document the
   `terraform state rm` needed to un-pin.
 
-I recommend (a). It must be settled before the bootstrap's second
-application.
+I recommended (a).
+
+**Ruled and fixed (`6ea7324`).** The PM chose (a). The resource is deleted
+from `billing.tf` and replaced by a permanent
+`removed { from = aws_ce_cost_allocation_tag.project  lifecycle { destroy = false } }`.
+On any state that still holds the address, Terraform now forgets it instead
+of deactivating the key.
+
+The ruling asked for a read-only check if the provider offers one. At
+v6.75.0 it does not: the `ce` package's data sources are
+`aws_ce_cost_category` and `aws_ce_tags` only (read from
+`internal/service/ce/service_package_gen.go`). So Terraform checks nothing,
+and R88's `aws ce list-cost-allocation-tags` step is the check.
+
+The tests are in `tests/test_r81_r91_s52_cost_tag.py`. Neither root
+declares the type. The `removed` block is exactly as ruled. Each of these
+samples is refused:
+
+- the activation reintroduced in either root, under either name;
+- the `removed` block deleted, or doubled;
+- `destroy = true`, or `destroy = !true`;
+- no lifecycle block;
+- the block pointing at another address.
 
 ---
 
@@ -266,7 +314,7 @@ git-ignored cache. New tests check that each root refuses the other's
 directory, with each root's own directory as the control. Against the old
 helper, 2 of the new cases fail.
 
-### I3 — open: `CreateDistribution` takes no resource ARN, and tag-on-create may be refused (S53) — `infra/bootstrap/policies/deploy-role.json.tftpl:141-151`
+### I3 ✅ `7dc41c4` (after the S53 ruling): `CreateDistribution` takes no resource ARN, and tag-on-create may be refused (S53) — `infra/bootstrap/policies/deploy-role.json.tftpl:141-151`
 
 **The resource ARN.** I checked AWS's service authorization reference,
 through the `iann0036/iam-dataset` scrape. It is current: it lists 2025
@@ -300,7 +348,35 @@ has the same hole for any distribution without a `project` tag.
 A safe answer probably comes from the first deploy's actual error. Do not
 guess.
 
-### I4 — open: the deploy role can make the Function URL public (S54) — `deploy-role.json.tftpl:52-78`
+**Ruled and fixed (`7dc41c4`).**
+
+- `CreateTaggedDistribution` is now `CreateDistribution` on `"*"`, under
+  `StringEquals` `aws:RequestTag/project` and `ForAllValues:StringEquals`
+  `aws:TagKeys` = `["project"]`.
+- A new `TagDistributionOnCreate` grants `TagResource` on `distribution/*`
+  under the same two conditions plus `cloudfront:CreateAction` =
+  `CreateDistributionWithTags`.
+- `iam.tf` drops both statements when pinned.
+
+The judgement now refuses each of these:
+
+- any `TagResource` without a resource-tag or create-action condition;
+- any `Null` condition on `aws:ResourceTag/project`;
+- the create-action condition on any other action;
+- tagging on create after pinning;
+- a `CreateDistribution` that shares a statement or lacks either condition.
+
+`tests/test_r83_r92_s53_s54_policies.py` holds 14 violating samples, each
+rejected for its own reason, with the real renderings as controls. Each new
+rule was mutated away and a test failed.
+
+**What I could verify.** `aws:RequestTag/${TagKey}` and `aws:TagKeys` are
+listed for both `CreateDistribution` and `TagResource` on `distribution`.
+**`cloudfront:CreateAction` is not.** CloudFront has no service-specific
+condition keys at all in the reference; only EC2 has a `CreateAction` key.
+That is flag **S56**. As ruled, it fails closed.
+
+### I4 ✅ `278a2f7` (after the owner's yes on S54): the deploy role can make the Function URL public (S54) — `deploy-role.json.tftpl:52-78`
 
 As the policy stands, a compromised deploy role can do two things that
 undo R77:
@@ -319,6 +395,29 @@ condition keys that would stop this without removing an action:
 A deploy within the spec needs `AWS_IAM` and `cloudfront.amazonaws.com`
 only. Adding these conditions narrows R83's ceiling. That is an owner
 decision, because a condition AWS does not populate would fail the deploy.
+
+**Ruled and fixed (`278a2f7`).** Two new statements on the function's ARN:
+
+- `DemoFunctionUrlIamOnly`: `CreateFunctionUrlConfig` and
+  `UpdateFunctionUrlConfig`, under `StringEquals`
+  `lambda:FunctionUrlAuthType` = `AWS_IAM`.
+- `DemoFunctionPermissionForCloudFront`: `AddPermission`, under
+  `StringEquals` `lambda:Principal` = `cloudfront.amazonaws.com` and
+  `StringEqualsIfExists` `lambda:FunctionUrlAuthType` = `AWS_IAM`.
+
+The three actions are gone from `DemoFunction`; the action list is
+unchanged. Both keys are listed for exactly these actions in the reference.
+
+Nine violating samples are each rejected for their own reason:
+
+- the condition removed, or `AuthType` = `NONE`;
+- principal `"*"`, or no principal condition;
+- no auth-type condition;
+- an action moved back into the general statement;
+- `IfExists` used on another statement.
+
+The owner residual the ruling records still stands: `AddPermission` has no
+`SourceArn` key.
 
 ---
 
@@ -479,17 +578,24 @@ directory case I fixed.
 
 ## Before the first deploy (must be settled)
 
-1. **S52 (B3)** — cost-tag lifecycle, before the bootstrap's second
-   application.
-2. **S53 (I3)** — `CreateDistribution` on `"*"` and tag-on-create, before
-   the first deploy. Otherwise the first deploy is refused at the
-   distribution. Heed the warning in I3.
-3. **S54 (I4)** — the owner decides on the two Lambda condition keys.
-4. **Owner** — check `us-east-1` certificates and dangling CloudFront
+1. **S52 (B3)** — ruled and implemented. The owner activates `project` by
+   hand and confirms it with the R88 CLI steps. No Terraform check exists,
+   because the provider has no data source for it.
+2. **S53 (I3)** — ruled and implemented. The first deploy is the test of
+   three things that fail closed: `cloudfront:CreateAction` (S56: not in
+   the reference); whether `CreateDistributionWithTags` authorizes through
+   `TagResource`; and whether `aws:RequestTag` is evaluated on
+   `CreateDistribution`. If the deploy is refused, the next step is a PM
+   ruling made from the actual error. Heed the warning in I3.
+3. **S54 (I4)** — ruled and implemented. Both keys are in the reference.
+4. **Terraform has not run on the `removed` block.** It needs Terraform 1.7
+   or later; the roots require at least 1.11 and CI pins 1.12.2. The `infra`
+   job's `validate` is its first real check.
+5. **Owner** — check `us-east-1` certificates and dangling CloudFront
    records in the zone (IAM item 2). Check that the account's Lambda
    concurrency quota leaves room (R88 already lists this). Check whether
    `project` is already an active cost-allocation tag in the account (B3).
-5. **Already recorded in the spec (Assumptions, 2026-12-19)** — the S3
+6. **Already recorded in the spec (Assumptions, 2026-12-19)** — the S3
    backend's `env:/` listing (increment 8 sets `workspace_key_prefix` under
    `demo/`), and whether the log-group actions authorize against the bare
    ARN or the `:*` form.
@@ -510,6 +616,10 @@ directory case I fixed.
   `lambda:Principal = cloudfront.amazonaws.com` (I4). Also state in R88 that
   the deploy role can reserve the account's concurrency (IAM item 1). For
   the owner.
+*S52–S55 were ruled on 2026-12-21 (`ec4448d`). S52, S53 and S54 are
+implemented in `6ea7324`, `7dc41c4` and `278a2f7`, and S55 is ratified as
+written. The text below is kept as it was flagged.*
+
 - **S55** — my readings of the 2026-12-21 rulings, for the PM to ratify:
   - S50 (a) compares the UTF-8 flag as well as the bytes, because both
     together are what "the local-header name" declares.
@@ -519,6 +629,32 @@ directory case I fixed.
     can read.
   - V7 lines still differ between 3.11 and 3.12, by design: V7 runs only on
     3.12.
+
+- **S56** (new, 2026-12-21) — the service authorization reference
+  (`iann0036/iam-dataset` scrape) lists no `cloudfront:CreateAction`
+  condition key. CloudFront's only keys are `aws:RequestTag/${TagKey}`,
+  `aws:ResourceTag/${TagKey}` and `aws:TagKeys`; only EC2 has a
+  `CreateAction` key. `TagDistributionOnCreate` is implemented as ruled.
+  Its `StringEquals` on a key AWS does not supply evaluates false, so the
+  statement grants nothing. If `CreateDistributionWithTags` does authorize
+  its tags through `TagResource`, the first create is refused, which fails
+  closed. No workaround was added and nothing was widened. For the PM, to
+  rule from the first deploy's actual error.
+
+  If that error does name `TagResource`, no condition key exists that limits
+  `TagResource` to tags supplied with a create. As I3 warns, a request-tag
+  condition or a `Null` condition alone would let the role add the tag to
+  the owner's other distributions. A safe route may need a different
+  creation path.
+
+## Rulings implemented (2026-12-21)
+
+| Flag | Commit | What changed | Verified against |
+| --- | --- | --- | --- |
+| S52 | `6ea7324` | activation resource deleted; permanent `removed` block with `destroy = false`; no Terraform check | provider v6.75.0: delete sets `Inactive`; no data source for the status |
+| S53 | `7dc41c4` | create on `"*"` under request tag and tag keys; `TagDistributionOnCreate`; both dropped when pinned | reference: `aws:RequestTag` and `aws:TagKeys` on both actions ✓; `cloudfront:CreateAction` ✗ (S56) |
+| S54 | `278a2f7` | Function URL writes under `AWS_IAM`; `AddPermission` under the CloudFront principal and IfExists auth type | reference: `lambda:FunctionUrlAuthType` on all three actions ✓; `lambda:Principal` on `AddPermission` ✓ |
+| S55 | — | ratified, no change | — |
 
 ## Out-of-scope observations
 
