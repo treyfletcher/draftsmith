@@ -726,3 +726,59 @@ class TestRunningTheDemoRootByHandR88:
         text = hosted()
         assert old in text, old
         assert hand_run_problems(text.replace(old, new, 1)) != []
+
+
+# --- The bootstrap's two applications (R88, R90, R92) ------------------------------------------
+
+
+def bootstrap_step_problems(text: str) -> list[str]:
+    """The private copy is refreshed whole, and the pinning survives the next apply."""
+    problems = []
+    procedure = whole_section(text, "## First deployment: the numbered procedure")
+    first = procedure.split("\n**4. ")[1].split("\n**5. ")[0]
+    second = procedure.split("\n**8. ")[1].split("\n**9. ")[0]
+    copy = "cp -R infra/bootstrap/. ~/draftsmith-bootstrap/"
+    if copy not in first or copy not in second:
+        problems.append("the copy is not the whole root, policies/ included")
+    if """echo 'distribution_id = "<the distribution_id output>"' >> owner.tfvars""" not in second:
+        problems.append("distribution_id is not kept in owner.tfvars")
+    applies = re.findall(r"^terraform apply.*$", first + "\n" + second, re.M)
+    if applies != ["terraform apply -var-file=owner.tfvars"] * 2:
+        problems.append(f"the applications are {applies}")
+    given = set(re.findall(r"^(?:# )?(\w+) +=", first, re.M))
+    optional = {"aws_region", "name_prefix", "distribution_id"}
+    if given != set(variable_defaults(BOOTSTRAP)) - optional:
+        problems.append(f"owner.tfvars sets {sorted(given)}")
+    if "aws iam list-open-id-connect-providers" not in procedure.split("\n**2. ")[0]:
+        problems.append("the prerequisites do not look for an existing OIDC provider")
+    return problems
+
+
+BOOTSTRAP_BREAKS = {
+    "only-the-tf-files": (
+        "first, from\nthe repository root",
+        "cp -R infra/bootstrap/. ~/draftsmith-bootstrap/",
+        "cp infra/bootstrap/*.tf ~/draftsmith-bootstrap/",
+    ),
+    "pinned-on-the-command-line": (
+        "**8. ",
+        "terraform apply -var-file=owner.tfvars\n",
+        "terraform apply -var-file=owner.tfvars -var distribution_id=<id>\n",
+    ),
+    "not-recorded": ("**8. ", "echo 'distribution_id", "# 'distribution_id"),
+    "an-undeclared-input": ("**4. ", "budget_alert_email   =", "budget_email   ="),
+    "no-provider-check": ("**1. ", "aws iam list-open-id-connect-providers", "aws iam list-roles"),
+}
+
+
+class TestTheBootstrapStepsR88:
+    def test_r88_both_applications(self) -> None:
+        assert bootstrap_step_problems(hosted()) == []
+
+    @pytest.mark.parametrize("case", list(BOOTSTRAP_BREAKS))
+    def test_r88_control_a_broken_step_is_seen(self, case: str) -> None:
+        after, old, new = BOOTSTRAP_BREAKS[case]
+        text = hosted()
+        head, tail = text[: text.index(after)], text[text.index(after) :]
+        assert old in tail, old
+        assert bootstrap_step_problems(head + tail.replace(old, new, 1)) != []

@@ -222,7 +222,7 @@ measured once, at that commit; the commit message says how.
 ~1,200 lines of Terraform and policy templates and ~740 lines of GitHub
 Actions workflow, guarded by ~43,400 lines of tests (the Python under
 `tests/`, `tests_browser/` and `tests_dynamodb/`, and the `terraform test`
-files under `infra/demo/tests/`): **5,869 tests, running offline and
+files under `infra/demo/tests/`): **5,875 tests, running offline and
 credential-free in about three minutes (180 seconds)** on Python 3.13, covering
 all 15 acceptance criteria of v1 (the hosted demo's own criteria are tracked in its
 spec and test reports; two of them can only be met by the first live

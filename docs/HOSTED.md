@@ -193,6 +193,16 @@ activate the cost tag by hand (R91); Terraform never touches it.
   demo's cost tag is active it is the only budget that can see the demo's
   spend (see [Budgets and the cost tag](#budgets-and-the-cost-tag)). Make sure
   it exists before you deploy.
+- **Is GitHub's OIDC provider already in the account?** Another repository of
+  yours may have created it, and an account holds only one:
+
+  ```bash
+  aws iam list-open-id-connect-providers
+  ```
+
+  If the answer names `token.actions.githubusercontent.com`, set
+  `create_oidc_provider = false` in step 4, or the first application stops when
+  it tries to create a second.
 - Q4 decided (above).
 - The two provider lock files (`infra/demo/.terraform.lock.hcl`,
   `infra/bootstrap/.terraform.lock.hcl`) are committed; the CI `infra` job
@@ -218,7 +228,8 @@ so that nothing you create sits in the working tree (the offline tests refuse
 any file in a Terraform root that is not a `.tf` file).
 
 ```bash
-cp -R infra/bootstrap ~/draftsmith-bootstrap
+mkdir -p ~/draftsmith-bootstrap
+cp -R infra/bootstrap/. ~/draftsmith-bootstrap/
 cd ~/draftsmith-bootstrap
 cat > owner.tfvars <<'EOF'
 github_oidc_subjects = ["<the subject from step 3>"]
@@ -244,6 +255,10 @@ waiting until the certificate is issued. If `route53_zone_name` names no public
 hosted zone in the account, the plan fails before anything is created. The
 deploy policy is in its first stage: it may create a distribution only if the
 request carries the `project` tag, and act only on distributions that carry it.
+
+**Keep this directory, and back it up.** `terraform.tfstate` in it is the only
+record of what the bootstrap owns; without it the second application would try
+to create everything again.
 
 **5. Set the environment's variables** from the outputs: `DEMO_AWS_REGION`,
 `DEMO_DEPLOY_ROLE_ARN`, `DEMO_STATE_BUCKET`, `DEMO_EXECUTION_ROLE_ARN`,
@@ -318,13 +333,25 @@ account-wide Billing setting, which is why neither Terraform root manages it:
 a Terraform-managed activation would be switched off whenever its resource was
 destroyed (S52). See [Budgets and the cost tag](#budgets-and-the-cost-tag).
 
-**8. Apply the bootstrap — second application.** In the same private copy
-(refresh its `.tf` files from `main` first if they changed; keep
-`terraform.tfstate`):
+**8. Apply the bootstrap — second application.** In the same private copy.
+Record the distribution's id **in `owner.tfvars`**, not on the command line: an
+apply that omits it later would un-pin the deploy role and delete the
+hostname's DNS records, without asking for anything but the usual `yes`. If
+`infra/bootstrap` changed on `main` since step 4, refresh the copy first, from
+the repository root — the whole directory, because `policies/` holds the deploy
+role's policy; your state and `owner.tfvars` are not overwritten:
+
+```bash
+cp -R infra/bootstrap/. ~/draftsmith-bootstrap/
+```
+
+Then:
 
 ```bash
 cd ~/draftsmith-bootstrap
-terraform apply -var-file=owner.tfvars -var distribution_id=<the distribution_id output>
+echo 'distribution_id = "<the distribution_id output>"' >> owner.tfvars
+terraform init
+terraform apply -var-file=owner.tfvars
 ```
 
 It looks the distribution up and refuses to continue unless it carries the
@@ -349,13 +376,15 @@ with AC37.
 
 | | first application | second application |
 | --- | --- | --- |
-| needs | `github_oidc_subjects`, `demo_budget_amount`, `budget_alert_email`; optionally `custom_domain` and `route53_zone_name` | the same, plus `distribution_id` from the first deploy |
+| needs | `github_oidc_subjects`, `demo_budget_amount`, `budget_alert_email`; optionally `custom_domain` and `route53_zone_name` | the same, plus `distribution_id` from the first deploy, kept in `owner.tfvars` from then on |
 | produces | OIDC provider, both roles, state bucket, origin access control, budget; with a hostname the certificate and its validation record | with a hostname the A and AAAA alias records; the deploy policy pinned to the distribution's ARN (the cost tag is activated by hand, step 7, not by Terraform) |
 | deploy role may | create a distribution only with the `project` tag; act on tagged distributions | act on that one distribution only (tag condition kept); not create one |
 
-Re-apply the bootstrap unpinned (`distribution_id` empty) only if the
-distribution must ever be replaced; until you do, any change that would
-replace it fails with an authorization error.
+Re-apply the bootstrap unpinned (the `distribution_id` line removed from
+`owner.tfvars`) only if the distribution must ever be replaced; until you do,
+any change that would replace it fails with an authorization error. Un-pinning
+also deletes the A and AAAA records, so the hostname stops resolving until you
+pin the new distribution.
 
 ### Running `infra/demo` yourself
 
