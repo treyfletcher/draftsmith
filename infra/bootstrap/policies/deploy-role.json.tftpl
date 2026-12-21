@@ -63,11 +63,8 @@
         "lambda:PutFunctionConcurrency",
         "lambda:DeleteFunctionConcurrency",
         "lambda:GetFunctionConcurrency",
-        "lambda:CreateFunctionUrlConfig",
-        "lambda:UpdateFunctionUrlConfig",
         "lambda:GetFunctionUrlConfig",
         "lambda:DeleteFunctionUrlConfig",
-        "lambda:AddPermission",
         "lambda:RemovePermission",
         "lambda:GetPolicy",
         "lambda:TagResource",
@@ -75,6 +72,34 @@
         "lambda:ListTags"
       ],
       "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}"
+    },
+    {
+      "Sid": "DemoFunctionUrlIamOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig"
+      ],
+      "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}",
+      "Condition": {
+        "StringEquals": {
+          "lambda:FunctionUrlAuthType": "AWS_IAM"
+        }
+      }
+    },
+    {
+      "Sid": "DemoFunctionPermissionForCloudFront",
+      "Effect": "Allow",
+      "Action": "lambda:AddPermission",
+      "Resource": "arn:${partition}:lambda:${region}:${account_id}:function:${name_prefix}",
+      "Condition": {
+        "StringEquals": {
+          "lambda:Principal": "cloudfront.amazonaws.com"
+        },
+        "StringEqualsIfExists": {
+          "lambda:FunctionUrlAuthType": "AWS_IAM"
+        }
+      }
     },
     {
       "Sid": "DemoSessionTable",
@@ -142,10 +167,32 @@
       "Sid": "CreateTaggedDistribution",
       "Effect": "Allow",
       "Action": "cloudfront:CreateDistribution",
-      "Resource": "arn:${partition}:cloudfront::${account_id}:distribution/*",
+      "Resource": "*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/project": "${name_prefix}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "project"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagDistributionOnCreate",
+      "Effect": "Allow",
+      "Action": "cloudfront:TagResource",
+      "Resource": "arn:${partition}:cloudfront::${account_id}:distribution/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/project": "${name_prefix}",
+          "cloudfront:CreateAction": "CreateDistributionWithTags"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "project"
+          ]
         }
       }
     },
