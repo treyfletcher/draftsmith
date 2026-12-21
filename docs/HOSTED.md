@@ -166,7 +166,8 @@ deployments**). It has no push, pull-request or schedule trigger.
 The order is fixed by the custom hostname (R90): bootstrap → first deploy →
 bootstrap again → second deploy. Without a custom hostname the same order still
 applies, because the second application pins the deploy role to the
-distribution and activates the cost tag (R91, R92).
+distribution (R92). Between the first deploy and the second application you
+activate the cost tag by hand (R91); Terraform never touches it.
 
 **1. Prerequisites.**
 
@@ -256,7 +257,25 @@ says the custom hostname was **not** checked. Note the `distribution_id` from
 the apply's outputs. Attach the run's log to the increment's test report
 (AC32).
 
-**7. Apply the bootstrap — second application.** In the same private copy
+**7. Activate the cost tag, by hand.** The first deploy put
+`project=draftsmith-demo` on the demo's resources. Billing offers a new tag key
+for activation only up to 24 hours after it first appears on a resource, so
+this may have to wait a day. With your own credentials:
+
+```bash
+aws ce update-cost-allocation-tags-status   --cost-allocation-tags-status TagKey=project,Status=Active
+aws ce list-cost-allocation-tags --tag-keys project
+```
+
+The second command must list the key `project` with `"Status": "Active"`. If
+the first one is refused because Billing does not know the key yet, wait and
+run both again. If the key is already active (other cost reports in the
+account may use it), the first command changes nothing. Activation is an
+account-wide Billing setting, which is why neither Terraform root manages it:
+a Terraform-managed activation would be switched off whenever its resource was
+destroyed (S52). See [Budgets and the cost tag](#budgets-and-the-cost-tag).
+
+**8. Apply the bootstrap — second application.** In the same private copy
 (refresh its `.tf` files from `main` first if they changed; keep
 `terraform.tfstate`):
 
@@ -269,20 +288,17 @@ It looks the distribution up and refuses to continue unless it carries the
 `project=draftsmith-demo` tag (and, with a custom hostname, lists it among its
 aliases), so a mistyped id cannot pin the deploy role to someone else's
 distribution. Then it **points DNS** — with a custom hostname, the A and AAAA
-alias records for it, never overwriting an existing record — **pins the deploy
-policy** to that one distribution's ARN with no `CreateDistribution`, and
-**activates the cost tag** `project`. Billing lists a new tag key for
-activation only up to 24 hours after it first appears on a resource; if the
-apply fails because Billing does not know the key yet, wait and run the same
-command again.
+alias records for it, never overwriting an existing record — and **pins the
+deploy policy** to that one distribution's ARN with no `CreateDistribution`.
+It does not activate, change or deactivate the cost tag.
 
-**8. Second deploy.** Dispatch `action=deploy` with the default inputs and
+**9. Second deploy.** Dispatch `action=deploy` with the default inputs and
 approve it. This shows the pinned policy suffices for an ordinary deploy and,
 with a custom hostname, runs L1, L2 and L6 again against
 `https://<custom_domain>` with ordinary certificate verification (L7). Attach
 the log to the test report (AC37).
 
-**9. A day or two later: check the cost tag took effect** (see
+**10. A day or two after activation: check the cost tag took effect** (see
 [Budgets and the cost tag](#budgets-and-the-cost-tag)) and record the result
 with AC37.
 
@@ -291,7 +307,7 @@ with AC37.
 | | first application | second application |
 | --- | --- | --- |
 | needs | `github_oidc_subjects`, `demo_budget_amount`, `budget_alert_email`; optionally `custom_domain` and `route53_zone_name` | the same, plus `distribution_id` from the first deploy |
-| produces | OIDC provider, both roles, state bucket, origin access control, budget; with a hostname the certificate and its validation record | with a hostname the A and AAAA alias records; the deploy policy pinned to the distribution's ARN; the cost tag activated |
+| produces | OIDC provider, both roles, state bucket, origin access control, budget; with a hostname the certificate and its validation record | with a hostname the A and AAAA alias records; the deploy policy pinned to the distribution's ARN (the cost tag is activated by hand, step 7, not by Terraform) |
 | deploy role may | create a distribution only with the `project` tag; act on tagged distributions | act on that one distribution only (tag condition kept); not create one |
 
 Re-apply the bootstrap unpinned (`distribution_id` empty) only if the
@@ -403,10 +419,19 @@ taggable resource of both roots carries `project = draftsmith-demo` through
 provider default tags. Two waits apply: a new tag key becomes available for
 activation in Billing up to **24 hours** after it is first applied to a
 resource, and activation then takes up to **24 hours** more. Activation is not
-retroactive. The bootstrap's second application performs it; if Billing does
-not list the key yet, that apply fails — re-run it later.
+retroactive. You activate it by hand after the first deploy (step 7 of the
+procedure) and confirm it:
 
-**Check that it took effect** a day or two after the second application: in
+```bash
+aws ce update-cost-allocation-tags-status \
+  --cost-allocation-tags-status TagKey=project,Status=Active
+aws ce list-cost-allocation-tags --tag-keys project   # must show Status Active
+```
+
+Neither Terraform root creates, changes or destroys the activation: it is an
+account-wide setting other cost reports may rely on.
+
+**Check that it took effect** a day or two after activation: in
 Cost Explorer, group or filter by the tag key `project` and confirm the value
 `draftsmith-demo` appears **with non-zero usage**. Until it does, the demo
 budget reports nothing and cannot alarm — and a blind budget looks exactly like
@@ -456,11 +481,16 @@ admits only a job of this repository, in the `hosted-demo` environment, on
 `main` (R82), for at most one hour, and every such job waits for your approval.
 Its permissions (R83, R92) are confined to the demo's own resources by name or
 ARN, and the distribution by the `project` tag and — after the second
-bootstrap application — by its ARN.
+bootstrap application — by its ARN. Before pinning it may create a
+distribution only if the distribution is born with the `project` tag and no
+other tag key, and it may add tags to a distribution only as part of that
+create call — never add the demo's tag to an existing distribution (R92).
 
 **It can:** read and write the Terraform state under `demo/` in the state
-bucket; create, update and delete the demo function `draftsmith-demo`, its
-Function URL, its two resource-policy permissions and its concurrency; create,
+bucket; create, update and delete the demo function `draftsmith-demo`; create
+and update its Function URL **only with `AWS_IAM` authorization**, and add
+resource-policy permissions to it **only for the CloudFront service
+principal** (R83, S54); set its reserved concurrency; create,
 update and delete the table `draftsmith-demo-sessions` and its TTL (but read
 no item); create and delete the log group `/aws/lambda/draftsmith-demo` and
 set its retention (but read no log event); pass the execution role to Lambda
@@ -470,7 +500,15 @@ origin-request and response-headers policies and the names of its log groups;
 create (before pinning only),
 update, delete, tag and invalidate the demo's distribution.
 
-**It cannot:** change any DNS record, the zone or the domain; request, import
+**It can also reserve the account's shared Lambda concurrency.** IAM cannot
+bound the value `PutFunctionConcurrency` sets, so the role can reserve for the
+demo's function anything up to the account's unreserved pool, leaving your
+other functions starved of concurrency (S54). The `reserved_concurrency`
+validation (1–10) binds Terraform, not the role; L5 reports a deployed value
+outside 1–10.
+
+**It cannot:** make the Function URL public (an auth type other than `AWS_IAM`
+or a permission for any principal but CloudFront is refused); change any DNS record, the zone or the domain; request, import
 or delete a certificate; create, change or delete any origin access control;
 touch any other function, table, log group or distribution (once pinned, any
 distribution but the demo's); invoke anything; create or modify any IAM
@@ -478,6 +516,12 @@ principal or policy, or pass any role but the execution role; read the table
 or the logs without first deploying code; reach any S3 object outside the
 state prefix; alter either budget; or call Bedrock or any service outside its
 list.
+
+One gap remains in the permission grant (R83): no condition key exposes the
+source ARN on `AddPermission`, so the role could grant the CloudFront service
+principal *without* this distribution's ARN, which another account's
+distribution could then use. L3 checks the deployed policy on every deploy and
+fails on exactly that.
 
 **The residual, restated (the account is shared).** Whoever can push to `main`
 **and** obtain your approval — in practice, whoever controls your GitHub
@@ -547,8 +591,8 @@ deployment (R87; AC32, AC37):
   certificate was issued, CloudFront accepted the alias before DNS pointed at
   it, and the hostname serves the demo with a valid certificate (L7);
 - that the pinned deploy policy and the tag conditions behave as R92 assumes
-  (the second deploy succeeding), and that the cost tag could be activated and
-  is seen by Cost Explorer (step 9).
+  (the second deploy succeeding), and that the cost tag, once activated by hand,
+  is seen by Cost Explorer (step 10).
 
 ### Reading the smoke output
 
