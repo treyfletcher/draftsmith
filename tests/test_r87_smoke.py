@@ -1209,3 +1209,53 @@ class TestWorkflowAndScriptAgree:
         taken = set(re.findall(r'add_argument\("(--[a-z-]+)"', source))
         assert passed and passed <= taken
         assert {"--evidence-dir", "--distribution-url", "--function-url"} <= passed
+
+    def test_r86_r87_every_name_read_is_one_the_demo_root_declares(self) -> None:
+        """The smoke check and the workflow read the applied plan's variables
+        and the root's outputs by name; a name the root does not declare would
+        make a live check fail on a correct deployment (or skip a value)."""
+        declared = demo_root_names()
+        script = SMOKE.read_text(encoding="utf-8")
+        workflow = (REPO_ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+        reads = names_read(script, workflow)
+        assert reads["variables"] >= {"reserved_concurrency", "log_retention_days", "custom_domain"}
+        assert reads["outputs"] >= {"distribution_arn", "function_url", "distribution_id"}
+        assert reads["variables"] <= declared["variables"]
+        assert reads["outputs"] <= declared["outputs"]
+        assert reads["plan_vars"] == declared["variables"] - {"name_prefix", *TUNABLE}
+
+    def test_control_a_name_the_root_does_not_declare_is_seen(self) -> None:
+        script = SMOKE.read_text(encoding="utf-8") + '\nconfigured.get("reserved_concurency")\n'
+        workflow = "jq -r '.function_arn.value' x\n"
+        reads = names_read(script, workflow)
+        declared = demo_root_names()
+        assert reads["variables"] - declared["variables"] == {"reserved_concurency"}
+        assert reads["outputs"] - declared["outputs"] == {"function_arn"}
+
+
+#: The demo root's ceilings: left at their defaults by the workflow (R88's table).
+TUNABLE = {
+    "reserved_concurrency",
+    "max_read_request_units",
+    "max_write_request_units",
+    "log_retention_days",
+}
+
+
+def demo_root_names() -> dict[str, set[str]]:
+    root = REPO_ROOT / "infra" / "demo"
+    text = "".join(path.read_text(encoding="utf-8") for path in sorted(root.glob("*.tf")))
+    return {
+        "variables": set(re.findall(r'^variable "([a-z_]+)"', text, flags=re.MULTILINE)),
+        "outputs": set(re.findall(r'^output "([a-z_]+)"', text, flags=re.MULTILINE)),
+    }
+
+
+def names_read(script: str, workflow: str) -> dict[str, set[str]]:
+    return {
+        "variables": set(re.findall(r'configured\.get\(\s*"([a-z_]+)"', script))
+        | set(re.findall(r'\(\s*"Max\w+",\s*"([a-z_]+)"\s*\)', script)),
+        "outputs": set(re.findall(r'output_value\(outputs, "([a-z_]+)"\)', script))
+        | set(re.findall(r"jq -r '\.([a-z_]+)\.value'", workflow)),
+        "plan_vars": set(re.findall(r'-var "([a-z_]+)=', workflow)),
+    }
