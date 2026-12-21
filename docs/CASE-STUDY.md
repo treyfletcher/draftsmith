@@ -217,7 +217,7 @@ grown since: it was 2,460 at v1.0.0, and the rest arrived with the
 post-release fixes described above.
 
 ~5,650 lines of Python plus ~950 lines of prompts, pricing data and frontend,
-guarded by ~15,400 lines of tests: **5,714 tests, running offline and
+guarded by ~15,400 lines of tests: **5,722 tests, running offline and
 credential-free in under 30 seconds**, covering all 15 acceptance criteria. 82
 commits across 5 increments and 5 PRs. Strict mypy and ruff clean throughout. 20
 pre-merge defects, 0 known bugs at release — the last of them, and the last two

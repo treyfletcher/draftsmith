@@ -172,7 +172,10 @@ activate the cost tag by hand (R91); Terraform never touches it.
 **1. Prerequisites.**
 
 - Administrator credentials for the account, the AWS CLI v2, and Terraform
-  1.12.2 (the version CI and the workflow pin).
+  1.12.2: the `infra` job in `ci.yml` pins Terraform 1.12.2, and so do the
+  `deploy` and `disable` jobs in `deploy.yml`. (v1's separate `terraform` job
+  pins 1.9.8, for the rendered deliverable skeletons only; it has nothing to do
+  with these roots.)
 - **The account's Lambda concurrency quota (Q6).** AWS keeps 100 concurrent
   executions unreserved, and the demo reserves 5 more out of the pool shared
   with your other functions. Read the account's settings:
@@ -585,7 +588,8 @@ job does the same on every pull request.
 
 **The Terraform provider locks** (`.terraform.lock.hcl` in each root) are
 generated, never hand-written, by someone with access to the Terraform
-registry, with the Terraform version CI pins, in each root:
+registry, with the Terraform version the `infra` job pins (1.12.2), in each
+root:
 
 ```bash
 terraform providers lock -platform=linux_amd64 -platform=darwin_arm64

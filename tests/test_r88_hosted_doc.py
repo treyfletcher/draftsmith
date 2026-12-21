@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from .yaml_subset import load
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOSTED = REPO_ROOT / "docs" / "HOSTED.md"
 README = REPO_ROOT / "README.md"
@@ -509,17 +511,6 @@ class TestTheDocumentAC33:
         assert old in text, old
         assert DOC_CHECKS[check](text.replace(old, new, 1)) != []
 
-    def test_r88_the_terraform_version_is_the_one_ci_and_the_workflow_pin(self) -> None:
-        """The ``infra`` job and both applying jobs of ``deploy.yml``. (The v1
-        ``terraform`` job validates generated bundles with its own pin.)"""
-        infra_job = CI.read_text(encoding="utf-8").split("\n  infra:\n")[1]
-        pins = re.findall(
-            r'terraform_version: "([\d.]+)"',
-            WORKFLOW.read_text(encoding="utf-8") + infra_job,
-        )
-        assert len(pins) == 3 and len(set(pins)) == 1
-        assert f"Terraform\n  {pins[0]} (the version CI and the workflow pin)" in hosted()
-
     def test_r88_the_readme_links_the_document_and_names_the_workflow(self) -> None:
         readme = README.read_text(encoding="utf-8")
         section_text = section(readme, "## Hosted demo")
@@ -542,3 +533,116 @@ class TestTheDocumentAC33:
                 assert target[1:] in anchors, target
             elif not target.startswith("http"):
                 assert (HOSTED.parent / target.split("#")[0]).exists(), target
+
+
+# --- S59: every quoted tool version names the job that pins it (R88, 2026-12-21) ---------------
+
+VERSION = re.compile(r"(?<![\w.])\d+\.\d+\.\d+(?![\w.]*\d)")
+
+
+def tool_pins() -> dict[str, set[str]]:
+    """Each workflow job and the three-part tool versions its steps pin
+    (``*_version`` inputs) — the form the document quotes. (``python-version:
+    "3.12"`` is a two-part runtime line, quoted as the function's runtime.)"""
+    pins: dict[str, set[str]] = {}
+    for path in (CI, WORKFLOW):
+        for name, job in load(path.read_text(encoding="utf-8"))["jobs"].items():
+            for step in job.get("steps") or []:
+                for key, value in (step.get("with") or {}).items():
+                    if key.endswith(("_version", "-version")) and VERSION.fullmatch(str(value)):
+                        pins.setdefault(name, set()).add(str(value))
+    return pins
+
+
+def paragraphs(text: str) -> list[str]:
+    """Prose paragraphs (and list items), flattened; fenced code is left out."""
+    prose = re.sub(r"```.*?```", "", text, flags=re.S)
+    found = []
+    for block in re.split(r"\n\s*\n", prose):
+        for item in re.split(r"\n(?=\s*(?:-|\d+\.) )", block):
+            found.append(" ".join(item.split()))
+    return found
+
+
+def version_problems(text: str) -> list[str]:
+    """R88 as amended (S59): wherever the document quotes a tool version
+    (``x.y.z``), the same paragraph names in backticks the job or jobs that
+    pin it, and the versions quoted are exactly what those jobs pin; and no
+    sentence says "CI" pins a version without naming a job."""
+    pins = tool_pins()
+    problems = []
+    for paragraph in paragraphs(text):
+        quoted = set(VERSION.findall(paragraph))
+        named = {job for job in re.findall(r"`([\w-]+)` jobs?\b", paragraph) if job in pins}
+        named |= {
+            job
+            for first, second in re.findall(r"`([\w-]+)` and `([\w-]+)` jobs", paragraph)
+            for job in (first, second)
+            if job in pins
+        }
+        if quoted:
+            if not named:
+                problems.append(
+                    f"versions {sorted(quoted)} quoted without the job: {paragraph[:80]}"
+                )
+            elif quoted != set().union(*(pins[job] for job in named)):
+                problems.append(
+                    f"quoted {sorted(quoted)}, but {sorted(named)} pin "
+                    f"{sorted(set().union(*(pins[job] for job in named)))}"
+                )
+        for sentence in re.split(r"(?<=[.;:])\s", paragraph):
+            if (
+                re.search(r"\bCI(?:'s)?\b", sentence)
+                and re.search(r"\bpin", sentence)
+                and not re.search(r"`[\w-]+` jobs?\b", sentence)
+            ):
+                problems.append(f'a version pinned by "CI" without a job: {sentence[:80]}')
+    return problems
+
+
+VERSION_BREAKS = {
+    "the-old-wording": (
+        "1.12.2: the `infra` job in `ci.yml` pins Terraform 1.12.2, and so do the\n"
+        "  `deploy` and `disable` jobs in `deploy.yml`.",
+        "1.12.2 (the version CI and the workflow pin).",
+    ),
+    "ci-pins": (
+        "with the Terraform version the `infra` job pins (1.12.2)",
+        "with the Terraform version CI pins (1.12.2)",
+    ),
+    "a-version-without-its-job": (
+        "with the Terraform version the `infra` job pins (1.12.2)",
+        "with Terraform 1.12.2",
+    ),
+    "the-wrong-version-for-the-job": (
+        "with the Terraform version the `infra` job pins (1.12.2)",
+        "with the Terraform version the `infra` job pins (1.9.8)",
+    ),
+    "the-v1-job-misquoted": ("`terraform` job\n  pins 1.9.8", "`terraform` job\n  pins 1.12.2"),
+}
+
+
+class TestQuotedVersionsNameTheirJobS59:
+    def test_s59_every_quoted_version_names_the_job_that_pins_it(self) -> None:
+        assert version_problems(hosted()) == []
+
+    def test_s59_the_pins_read_from_the_workflows(self) -> None:
+        pins = tool_pins()
+        assert pins["infra"] == pins["deploy"] == pins["disable"] == {"1.12.2"}
+        assert pins["terraform"] == {"1.9.8"}
+
+    def test_s59_the_document_quotes_both_terraform_pins(self) -> None:
+        quoted = {v for p in paragraphs(hosted()) for v in VERSION.findall(p)}
+        assert quoted == {"1.12.2", "1.9.8"}
+
+    @pytest.mark.parametrize("case", list(VERSION_BREAKS))
+    def test_s59_control_a_sample_that_breaks_the_rule(self, case: str) -> None:
+        old, new = VERSION_BREAKS[case]
+        text = hosted()
+        assert old in text, old
+        assert version_problems(text.replace(old, new, 1)) != []
+
+    def test_s59_control_a_changed_pin_is_seen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        real = tool_pins()
+        monkeypatch.setattr(f"{__name__}.tool_pins", lambda: {**real, "infra": {"1.13.0"}})
+        assert version_problems(hosted()) != []
