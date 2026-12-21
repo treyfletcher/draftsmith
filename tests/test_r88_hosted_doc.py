@@ -1,0 +1,544 @@
+"""R88 (AC33): ``docs/HOSTED.md`` and the README agree with the repository.
+
+The document is the owner's manual for an account that runs other
+workloads, so what it says must be what the repository does: the variables
+of both Terraform roots and of the ``hosted-demo`` environment, with their
+defaults; the ceiling table recomputed from those defaults; the two stop
+commands aimed at the names the roots produce; the cost-tag procedure; the
+statement about shared Lambda concurrency (S54); and the smoke output's
+checks. Each check is a function of the document's text, run on the real
+document and on a copy edited to break it.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOSTED = REPO_ROOT / "docs" / "HOSTED.md"
+README = REPO_ROOT / "README.md"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
+CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+BOOTSTRAP = REPO_ROOT / "infra" / "bootstrap"
+DEMO = REPO_ROOT / "infra" / "demo"
+
+MONTH_SECONDS = 31 * 86_400
+ENV_VARIABLES = (
+    "DEMO_AWS_REGION",
+    "DEMO_DEPLOY_ROLE_ARN",
+    "DEMO_STATE_BUCKET",
+    "DEMO_EXECUTION_ROLE_ARN",
+    "DEMO_ORIGIN_ACCESS_CONTROL_ID",
+    "DEMO_CUSTOM_DOMAIN",
+    "DEMO_ACM_CERTIFICATE_ARN",
+)
+
+
+def hosted() -> str:
+    return HOSTED.read_text(encoding="utf-8")
+
+
+def root_text(root: Path) -> str:
+    return "".join(path.read_text(encoding="utf-8") for path in sorted(root.glob("*.tf")))
+
+
+def variable_defaults(root: Path) -> dict[str, str | None]:
+    """Each variable of a root and its default as written (``None``: required)."""
+    found: dict[str, str | None] = {}
+    for name, body in re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', root_text(root), re.M | re.S):
+        default = re.search(r"^  default\s*=\s*(.+?)\s*$", body, re.M)
+        found[name] = None if default is None else default[1]
+    return found
+
+
+def outputs(root: Path) -> set[str]:
+    return set(re.findall(r'^output "(\w+)"', root_text(root), re.M))
+
+
+def section(text: str, heading: str) -> str:
+    """The text under ``heading`` up to the next heading of the same or a higher level."""
+    level = len(heading) - len(heading.lstrip("#"))
+    start = text.index(heading + "\n")
+    following = re.compile(rf"^#{{1,{level}}} ", re.M).search(text, start + len(heading) + 1)
+    return text[start : following.start() if following else len(text)]
+
+
+def table(text: str) -> list[list[str]]:
+    """The body rows of the first Markdown table in ``text``, cells stripped."""
+    rows = [line for line in text.splitlines() if line.startswith("|")]
+    return [[cell.strip() for cell in row.strip("|").split("|")] for row in rows[2:]]
+
+
+def ticked(cell: str) -> str:
+    match = re.fullmatch(r"\**`([^`]+)`\**", cell)
+    assert match is not None, cell
+    return match[1]
+
+
+def shown_default(written: str | None) -> str:
+    """How the doc's default column renders a Terraform default."""
+    if written is None:
+        return "none (required)"
+    return f"`{written.strip(chr(34)) if written != chr(34) * 2 else ''}`".replace("``", '`""`')
+
+
+# --- Variables ---------------------------------------------------------------------------------
+
+
+def variable_table_problems(text: str) -> list[str]:
+    problems = []
+    for heading, root in (
+        ("### `infra/bootstrap` — applied by the owner, by hand, twice", BOOTSTRAP),
+        ("### `infra/demo` — applied by the deploy workflow only", DEMO),
+    ):
+        try:
+            rows = table(section(text, heading))
+        except ValueError:
+            problems.append(f"no section {heading!r}")
+            continue
+        documented = {ticked(row[0]): row[1] for row in rows}
+        defaults = variable_defaults(root)
+        if set(documented) != set(defaults):
+            problems.append(
+                f"{root.name}: documents {sorted(documented)}, declares {sorted(defaults)}"
+            )
+        for name, written in defaults.items():
+            cell = documented.get(name, "")
+            if not cell.startswith(shown_default(written)):
+                problems.append(f"{root.name}: {name}'s default is {written}, the doc says {cell}")
+        listed = re.search(r"^Outputs: (.*?)(?:\n\n)", section(text, heading), re.M | re.S)
+        named = set(re.findall(r"`(\w+)`", listed[1])) if listed else set()
+        if named != outputs(root):
+            problems.append(f"{root.name}: outputs listed {sorted(named)}")
+    rows = table(section(text, "### The `hosted-demo` environment's variables"))
+    if [ticked(row[0]) for row in rows] != list(ENV_VARIABLES):
+        problems.append("the environment table is not the seven variables")
+    for row in rows:
+        for source in re.findall(r"`(\w+)` output", row[2]):
+            if source not in outputs(BOOTSTRAP):
+                problems.append(f"{row[0]} comes from a bootstrap output that does not exist")
+    return problems
+
+
+class TestVariablesAC33:
+    def test_ac33_every_variable_of_both_roots_and_of_the_environment(self) -> None:
+        assert variable_table_problems(hosted()) == []
+
+    def test_ac33_the_environment_variables_are_the_ones_the_workflow_reads(self) -> None:
+        read = set(re.findall(r"\$\{\{ vars\.(\w+) \}\}", WORKFLOW.read_text(encoding="utf-8")))
+        assert read == set(ENV_VARIABLES)
+
+    def test_ac33_the_demo_table_names_where_the_workflow_sets_each(self) -> None:
+        rows = table(section(hosted(), "### `infra/demo` — applied by the deploy workflow only"))
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        for row in rows:
+            name, source = ticked(row[0]), row[2]
+            set_by_workflow = f'-var "{name}=' in workflow
+            assert set_by_workflow == (source != "— (default)"), name
+            for variable in re.findall(r"`(DEMO_\w+)`", source):
+                assert f'-var "{name}=${{{variable}' in workflow, name
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("| `reserved_concurrency` | `5`", "| `reserved_concurrency` | `6`"),
+            ("| `budget_alert_email` | none (required) |", '| `budget_alert_email` | `""` |'),
+            ('| `distribution_id` | `""` |', '| `distribution` | `""` |'),
+            ("| `DEMO_STATE_BUCKET` | yes |", "| `DEMO_STATE_BUCKET_NAME` | yes |"),
+            ("the bootstrap's `state_bucket` output", "the bootstrap's `bucket` output"),
+            ("`distribution_domain_name`, `function_name`", "`function_name`"),
+            ("| `log_retention_days` | `14`", "| `log_retention_days` | `30`"),
+        ],
+    )
+    def test_ac33_control_a_wrong_table_is_seen(self, old: str, new: str) -> None:
+        text = hosted()
+        assert old in text
+        assert variable_table_problems(text.replace(old, new, 1)) != []
+
+
+# --- The ceiling table -------------------------------------------------------------------------
+
+
+def demo_literal(name: str) -> int:
+    match = re.search(rf"^\s*{name}\s*=\s*(\d+)\s*$", root_text(DEMO), re.M)
+    assert match is not None, name
+    return int(match[1])
+
+
+def expected_ceilings() -> dict[str, list[str]]:
+    """The figures each row must state, from the defaults by the spec's formulas."""
+    defaults = variable_defaults(DEMO)
+    concurrency = int(str(defaults["reserved_concurrency"]))
+    reads = int(str(defaults["max_read_request_units"]))
+    writes = int(str(defaults["max_write_request_units"]))
+    memory_gb = demo_literal("memory_size") / 1024  # GB-seconds count 1,024 MB per GB
+    timeout = demo_literal("timeout")
+    duration = concurrency * MONTH_SECONDS
+    return {
+        "Lambda concurrent executions": [f"{concurrency} (reserved concurrency"],
+        "Lambda duration": [
+            f"{concurrency} executions \N{MULTIPLICATION SIGN} {timeout} s timeout, "
+            f"{demo_literal('memory_size')} MB",
+            f"{duration:,} s = {int(duration * memory_gb):,} GB-seconds",
+        ],
+        "Lambda invocations": [
+            f"= {10 * concurrency}/s",
+            f"{10 * concurrency * MONTH_SECONDS:,} requests",
+        ],
+        "DynamoDB writes": [f"{writes} write request units/s", f"{writes * MONTH_SECONDS:,}"],
+        "DynamoDB reads": [f"{reads} read request units/s", f"{reads * MONTH_SECONDS:,}"],
+        "DynamoDB storage": [f"{writes * 86_400 / 1_000_000:g} GB per day", f"{writes} KB/s"],
+        "CloudWatch Logs": ["bounded by the invocation ceiling"],
+        "CloudFront requests and data transfer": ["**none**", "unbounded"],
+    }
+
+
+def ceiling_problems(text: str) -> list[str]:
+    body = section(text, "## Cost and abuse ceilings")
+    problems = []
+    if f"({MONTH_SECONDS:,} seconds)" not in body:
+        problems.append("the month is not stated as 2,678,400 seconds")
+    rows = {row[0].strip("*"): " | ".join(row[1:]) for row in table(body)}
+    expected = expected_ceilings()
+    if set(rows) != set(expected):
+        problems.append(f"the table's rows are {sorted(rows)}")
+    for resource, figures in expected.items():
+        for figure in figures:
+            if figure not in rows.get(resource, ""):
+                problems.append(f"{resource}: {figure!r} is not stated")
+    return problems
+
+
+class TestCeilingsAC33:
+    def test_ac33_the_figures_are_the_defaults_computed(self) -> None:
+        assert ceiling_problems(hosted()) == []
+
+    def test_ac33_the_spec_figures_are_the_same(self) -> None:
+        """The spec's own table is the formula's source; both give one answer."""
+        figures = expected_ceilings()
+        assert "13,392,000 s = 6,696,000 GB-seconds" in figures["Lambda duration"]
+        assert figures["DynamoDB writes"][1] == "66,960,000"
+        assert figures["DynamoDB reads"][1] == "133,920,000"
+        assert figures["Lambda invocations"][1] == "133,920,000 requests"
+        assert figures["DynamoDB storage"][0] == "2.16 GB per day"
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("13,392,000 s = 6,696,000 GB-seconds", "13,392,000 s = 6,969,600 GB-seconds"),
+            ("| 66,960,000 write request units", "| 66,690,000 write request units"),
+            ("133,920,000 requests", "133,920,00 requests"),
+            ("**unbounded — the residual with no ceiling**", "**about 1 USD**"),
+            ("(2,678,400 seconds)", "(2,592,000 seconds)"),
+            ("at most 2.16 GB per day", "at most 2.6 GB per day"),
+            ("| 50 read request units/s", "| 100 read request units/s"),
+        ],
+    )
+    def test_ac33_control_a_wrong_figure_is_seen(self, old: str, new: str) -> None:
+        text = hosted()
+        assert old in text
+        assert ceiling_problems(text.replace(old, new, 1)) != []
+
+    def test_ac33_control_a_changed_default_moves_the_expected_figure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = variable_defaults
+
+        def changed(root: Path) -> dict[str, str | None]:
+            return {**real(root), "reserved_concurrency": "6"} if root == DEMO else real(root)
+
+        monkeypatch.setattr(f"{__name__}.variable_defaults", changed)
+        assert ceiling_problems(hosted()) != []
+
+
+# --- Stop commands, cost tag, concurrency, smoke output -----------------------------------------
+
+
+def stop_command_problems(text: str) -> list[str]:
+    body = section(text, "### Stopping the demo without the pipeline")
+    commands = re.findall(r"```bash\n(.*?)```", body, re.S)
+    joined = [re.sub(r"\\\n\s*", "", command) for command in commands]
+    defaults = variable_defaults(DEMO)
+    region = str(defaults["aws_region"]).strip('"')
+    function = str(defaults["name_prefix"]).strip('"')
+    problems = []
+    if len(commands) != 2:
+        problems.append(f"{len(commands)} command blocks, not two")
+    throttle = (
+        f"aws lambda put-function-concurrency --region {region} "
+        f"--function-name {function} --reserved-concurrent-executions 0"
+    )
+    if not any(throttle in " ".join(block.split()) for block in joined):
+        problems.append("no command throttles the demo's function to zero")
+    distribution = next((block for block in joined if "update-distribution" in block), "")
+    for part in (
+        "aws cloudfront get-distribution-config --id",
+        ".DistributionConfig.Enabled = false",
+        "--if-match",
+        "aws cloudfront update-distribution",
+    ):
+        if part not in distribution and part not in " ".join(joined):
+            problems.append(f"the distribution command lacks {part!r}")
+    if "bypass" not in body or "approval" not in body:
+        problems.append("it does not say these bypass the approval gate")
+    return problems
+
+
+def demo_tag_key() -> str:
+    match = re.search(r"default_tags \{\s*tags = \{\s*(\w+) = var\.name_prefix", root_text(DEMO))
+    assert match is not None
+    return match[1]
+
+
+def cost_tag_problems(text: str) -> list[str]:
+    body = section(text, "## Budgets and the cost tag")
+    key = demo_tag_key()
+    flat = " ".join(re.sub(r"\\\n", " ", body).split())
+    problems = []
+    required = {
+        "the activation command": f"aws ce update-cost-allocation-tags-status "
+        f"--cost-allocation-tags-status TagKey={key},Status=Active",
+        "the confirmation command": f"aws ce list-cost-allocation-tags --tag-keys {key}",
+        "the effectiveness check": "Cost Explorer",
+        "non-zero usage": "non-zero usage",
+        "what the filter cannot see": "What the tag filter never sees",
+        "the account-wide budget": "account-wide budget",
+        "that the account-wide budget is not managed here": "this project does not manage",
+        "that activation is not retroactive": "not retroactive",
+    }
+    for label, phrase in required.items():
+        if phrase not in flat:
+            problems.append(f"{label} is missing")
+    keys = set(re.findall(r"TagKey=(\w+)", text)) | set(re.findall(r"--tag-keys (\w+)", text))
+    if keys != {key}:
+        problems.append(f"the commands name the tag keys {sorted(keys)}, not {key!r}")
+    if flat.count("24 hours") < 2:
+        problems.append("the two waits are not both stated")
+    if "Terraform" not in flat or "Neither Terraform root" not in flat:
+        problems.append("it does not say Terraform never touches the activation")
+    for blind in ("before activation", "hosted zone", "taxes", "removed or changed"):
+        if blind not in flat:
+            problems.append(f"the blind spots omit {blind!r}")
+    return problems
+
+
+def amount_problems(text: str) -> list[str]:
+    """Every money amount is labelled a suggestion, in its own sentence."""
+    problems = []
+    flat = " ".join(text.split())
+    for match in re.finditer(r"(?:\$\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|dollars))", flat):
+        start = max(flat.rfind(". ", 0, match.start()), flat.rfind("\n", 0, match.start()))
+        end = flat.find(". ", match.end())
+        sentence = flat[start + 1 : end if end > 0 else len(flat)]
+        if "suggest" not in sentence.lower():
+            problems.append(f"an amount not labelled a suggestion: {sentence.strip()[:80]}")
+    return problems
+
+
+def concurrency_problems(text: str) -> list[str]:
+    body = " ".join(section(text, "## What the deploy role can do").split())
+    problems = []
+    for phrase in (
+        "IAM cannot bound the value `PutFunctionConcurrency` sets",
+        "up to the account's unreserved pool",
+        "starved",
+    ):
+        if phrase not in body:
+            problems.append(f"the S54 statement lacks {phrase!r}")
+    return problems
+
+
+SMOKE_ROWS = [
+    "L1 walkthrough",
+    "L2 never cached",
+    "L3 origin lock",
+    "L4 provider lock",
+    "L5 ceilings",
+    "L6 assets and headers",
+    "L7 custom hostname",
+]
+
+
+def smoke_table_problems(text: str) -> list[str]:
+    rows = table(section(text, "### Reading the smoke output"))
+    problems = []
+    if [row[0] for row in rows] != SMOKE_ROWS:
+        problems.append(f"the smoke table's rows are {[row[0] for row in rows]}")
+    smoke = (REPO_ROOT / "hosting" / "smoke.py").read_text(encoding="utf-8")
+    for name in SMOKE_ROWS[:6]:
+        if f'"{name}"' not in smoke:
+            problems.append(f"smoke.py names no check {name!r}")
+    return problems
+
+
+def deploy_row_problems(text: str) -> list[str]:
+    """The deploy row's arrow chain follows the workflow's step order."""
+    rows = {ticked(row[0]): row[1] for row in table(section(text, "## Deploy, disable, re-enable"))}
+    chain = [part.strip() for part in rows.get("deploy", "").split("→")]
+    workflow = WORKFLOW.read_text(encoding="utf-8").split("\n  disable:\n")[0]
+    markers = [
+        ("gate", "R89 gate"),
+        ("variable check", "variables are present"),
+        ("build", "Build the archive"),
+        ("verify", "Verify the archive"),
+        ("assume", "Assume the deploy role"),
+        ("apply", "plan and apply"),
+        ("invalidate", "Invalidate /static/*"),
+        ("fetch", "Fetch the deployed configuration"),
+        ("smoke", "Live smoke check"),
+    ]
+    problems = []
+    positions = []
+    for word, step in markers:
+        index = next((i for i, part in enumerate(chain) if word in part), None)
+        if index is None:
+            problems.append(f"the deploy row omits {word}")
+        positions.append((workflow.find(step), index))
+    ordered = [index for _, index in sorted(positions)]
+    if None not in ordered and ordered != sorted(ordered):
+        problems.append("the deploy row's order is not the workflow's")
+    return problems
+
+
+def environment_problems(text: str) -> list[str]:
+    body = " ".join(section(text, "## The `hosted-demo` environment").split())
+    problems = []
+    for phrase in (
+        "named exactly `hosted-demo`",
+        "**Required reviewers**",
+        "**Selected branches and tags**",
+        "the branch rule `main`, and nothing else",
+        "**mandatory**",
+        "cannot be read fails the run",
+    ):
+        if phrase not in body:
+            problems.append(f"the environment steps lack {phrase!r}")
+    return problems
+
+
+DOC_CHECKS: dict[str, Callable[[str], list[str]]] = {
+    "stop commands": stop_command_problems,
+    "cost tag": cost_tag_problems,
+    "amounts": amount_problems,
+    "concurrency": concurrency_problems,
+    "smoke table": smoke_table_problems,
+    "deploy row": deploy_row_problems,
+    "environment": environment_problems,
+}
+
+DOC_BREAKS: dict[str, tuple[str, str, str]] = {
+    "throttle-another-function": (
+        "stop commands",
+        "--function-name draftsmith-demo --reserved-concurrent-executions 0",
+        "--function-name draftsmith --reserved-concurrent-executions 0",
+    ),
+    "throttle-to-one": (
+        "stop commands",
+        "--reserved-concurrent-executions 0",
+        "--reserved-concurrent-executions 1",
+    ),
+    "distribution-left-enabled": (
+        "stop commands",
+        ".DistributionConfig.Enabled = false",
+        ".DistributionConfig.Enabled = true",
+    ),
+    "no-etag": ("stop commands", '--if-match "$(jq -r .ETag dist.json)" ', ""),
+    "activation-for-another-key": (
+        "cost tag",
+        "TagKey=project,Status=Active",
+        "TagKey=Project,Status=Active",
+    ),
+    "no-confirmation": (
+        "cost tag",
+        "aws ce list-cost-allocation-tags --tag-keys project   # must show Status Active\n",
+        "",
+    ),
+    "one-wait": ("cost tag", "takes up to **24 hours** more", "takes a while"),
+    "no-effectiveness-check": ("cost tag", "**with non-zero usage**", ""),
+    "no-blind-spots": ("cost tag", "**What the tag filter never sees:**", "**Notes:**"),
+    "no-account-wide-budget": ("cost tag", "**Your account-wide budget**", "**A budget**"),
+    "an-unlabelled-amount": (
+        "amounts",
+        "Its amount is yours (5 USD a month is only a suggested\nstarting value)",
+        "Set it to 5 USD a month",
+    ),
+    "a-dollar-amount": ("amounts", "It is a detector, not a limit.", "It costs $0.02 a day."),
+    "no-s54-statement": (
+        "concurrency",
+        "IAM cannot\nbound the value",
+        "Nothing can\nbound the value",
+    ),
+    "no-starvation": ("concurrency", "starved of concurrency", "unaffected"),
+    "smoke-row-missing": ("smoke table", "| L5 ceilings |", "| L5 limits |"),
+    "deploy-row-reordered": (
+        "deploy row",
+        "→ invalidate `/static/*` and wait → fetch the deployed configuration read-only → live",
+        "→ fetch the deployed configuration read-only → invalidate `/static/*` and wait → live",
+    ),
+    "deploy-row-without-gate": (
+        "deploy row",
+        "| `deploy` | gate → variable check",
+        "| `deploy` | variable check",
+    ),
+    "environment-all-branches": (
+        "environment",
+        "**Selected branches and tags**",
+        "**All branches**",
+    ),
+    "environment-optional": (
+        "environment",
+        "these steps are **mandatory**",
+        "these steps are suggested",
+    ),
+}
+
+
+class TestTheDocumentAC33:
+    @pytest.mark.parametrize("check", list(DOC_CHECKS))
+    def test_ac33_the_document_holds(self, check: str) -> None:
+        assert DOC_CHECKS[check](hosted()) == []
+
+    @pytest.mark.parametrize("case", list(DOC_BREAKS))
+    def test_ac33_control_each_check_sees_a_broken_document(self, case: str) -> None:
+        check, old, new = DOC_BREAKS[case]
+        text = hosted()
+        assert old in text, old
+        assert DOC_CHECKS[check](text.replace(old, new, 1)) != []
+
+    def test_r88_the_terraform_version_is_the_one_ci_and_the_workflow_pin(self) -> None:
+        """The ``infra`` job and both applying jobs of ``deploy.yml``. (The v1
+        ``terraform`` job validates generated bundles with its own pin.)"""
+        infra_job = CI.read_text(encoding="utf-8").split("\n  infra:\n")[1]
+        pins = re.findall(
+            r'terraform_version: "([\d.]+)"',
+            WORKFLOW.read_text(encoding="utf-8") + infra_job,
+        )
+        assert len(pins) == 3 and len(set(pins)) == 1
+        assert f"Terraform\n  {pins[0]} (the version CI and the workflow pin)" in hosted()
+
+    def test_r88_the_readme_links_the_document_and_names_the_workflow(self) -> None:
+        readme = README.read_text(encoding="utf-8")
+        section_text = section(readme, "## Hosted demo")
+        assert "[`docs/HOSTED.md`](docs/HOSTED.md)" in section_text
+        assert "`.github/workflows/deploy.yml`" in section_text
+        assert "CloudFront" in section_text and "exception" in section_text
+        assert (REPO_ROOT / "docs" / "HOSTED.md").is_file()
+
+    def test_r88_no_amount_in_the_readme_section(self) -> None:
+        assert amount_problems(section(README.read_text(encoding="utf-8"), "## Hosted demo")) == []
+
+    def test_r88_every_relative_link_in_the_document_resolves(self) -> None:
+        text = hosted()
+        anchors = {
+            re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+            for heading in re.findall(r"^#+ (.*)$", text, re.M)
+        }
+        for target in re.findall(r"\]\(([^)]+)\)", text):
+            if target.startswith("#"):
+                assert target[1:] in anchors, target
+            elif not target.startswith("http"):
+                assert (HOSTED.parent / target.split("#")[0]).exists(), target
