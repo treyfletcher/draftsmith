@@ -99,8 +99,14 @@ value itself, so the key never passes through draftsmith's own code.
 | `DRAFTSMITH_MODEL` | a model id | Required for `bedrock` and `anthropic` |
 | `AWS_REGION` | an AWS region | Read by the AWS chain, for `bedrock` |
 
-These three are the only environment variables draftsmith reads, and it reads
-them in one module ([`draftsmith/web/provider.py`](draftsmith/web/provider.py)).
+These three are the only environment variables draftsmith reads to choose and
+configure a provider, and it reads them in one module
+([`draftsmith/web/provider.py`](draftsmith/web/provider.py)); the Anthropic
+adapter also checks that `ANTHROPIC_API_KEY` is set, as above. That is the
+whole of the `draftsmith` package's contact with the environment. The hosted
+demo's entry module, [`hosting/lambda_handler.py`](hosting/lambda_handler.py),
+sits outside the package and reads one more, `DRAFTSMITH_SESSIONS_TABLE` (see
+[Hosted demo](#hosted-demo)).
 A provider selected with its SDK, credentials or model id missing **fails at
 startup**, printing one line naming what is missing and exiting 2 — never
 halfway through an interview:
@@ -182,8 +188,9 @@ own text into Markdown, HCL and a web page:
   Components of kind `other` render as a marked stub comment, not a resource.
 - **No streaming.** Every stage is a blocking request; the page shows a spinner
   and disables input. A long design call simply takes a while.
-- **Sessions are in memory.** They do not survive a process restart, and there
-  is no persistence layer to add one to. They expire after an hour.
+- **Sessions are in memory.** They do not survive a process restart, and
+  they expire after an hour. (The hosted demo keeps them in DynamoDB instead;
+  see [Hosted demo](#hosted-demo).)
 - **One design per session, one region per design.** You cannot edit a past
   turn, branch a conversation, resume after completion, or ask for a
   multi-region architecture.
@@ -191,6 +198,28 @@ own text into Markdown, HCL and a web page:
   completes, records that it did so, and adds an explicit assumption saying the
   unresolved details follow AWS defaults.
 - **No diagram**, no CLI, and no live AWS reads of any kind.
+
+## Hosted demo
+
+The same application also runs as a public portfolio demo on AWS — a separate
+**hosted mode** that changes nothing above. It is built by its own factory,
+`create_hosted_app`, which runs the built-in demo model only: no provider can
+be selected, no API key is held, and the deployment archive does not even
+contain the adapters. One Lambda function behind CloudFront serves it,
+sessions live in a DynamoDB table with a one-hour expiry, and cost under abuse
+is bounded by hard caps on concurrency and table throughput — with one stated
+exception, CloudFront itself. There is no login; the page says so, and tells
+visitors not to enter anything confidential.
+
+The infrastructure is Terraform under `infra/`, deployed only by a manually
+dispatched GitHub Actions workflow (`.github/workflows/deploy.yml`) that
+assumes a narrowly scoped role through OIDC, waits for the owner's approval on
+every run, and ends with a live smoke check. Everything about operating it —
+the one-time bootstrap, deploying, the kill switch, the cost ceilings, what is
+stored and logged, and what only the live check can prove — is in
+[`docs/HOSTED.md`](docs/HOSTED.md). Localhost mode is unchanged by any of it:
+`python -m draftsmith.web` still binds loopback only, and the security posture
+above still applies to it.
 
 ## Development
 
