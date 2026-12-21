@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 from tests.test_r70_r73_package import (
+    DIR_MODE,
     FILE_MODE,
     HOSTING_DIR,
     SOURCE_FILES,
@@ -104,6 +105,10 @@ def base_archive(
 
 def v0_lines(found: list[str]) -> list[str]:
     return [line for line in found if line.startswith("V0")]
+
+
+def rules(lines: list[str]) -> set[str]:
+    return {line.split(":", 1)[0] for line in lines}
 
 
 def run_cli(archive: Path) -> subprocess.CompletedProcess[str]:
@@ -247,3 +252,213 @@ class TestS49UnicodePathField:
         second = TIMESTAMP_FIELD + unicode_path_field("a", b"b")
         assert [i for i, _ in verifier.extra_field_records(second)[0]] == [0x5455, 0x7075]
         assert verifier.extra_field_records(struct.pack("<HH", 0x7075, 9) + b"\x01")[1] is True
+
+
+# --- S50: local-header names, file-and-directory paths, no traceback ------------------------------
+
+
+def record_offsets(path: Path, name: str) -> tuple[int, int]:
+    """The offsets of member ``name``'s local header and central-directory record."""
+    data = path.read_bytes()
+    with zipfile.ZipFile(path) as opened:
+        (local,) = [i.header_offset for i in opened.infolist() if i.orig_filename == name]
+    encoded = name.encode("ascii")
+    central = [
+        offset
+        for offset in range(len(data))
+        if data.startswith(b"PK\x01\x02", offset)
+        and data[offset + 46 : offset + 46 + len(encoded)] == encoded
+        and struct.unpack_from("<H", data, offset + 28)[0] == len(encoded)
+    ]
+    assert len(central) == 1, central
+    return local, central[0]
+
+
+def patch(path: Path, offset: int, new: bytes) -> Path:
+    data = bytearray(path.read_bytes())
+    data[offset : offset + len(new)] = new
+    path.write_bytes(bytes(data))
+    return path
+
+
+def rename_locally(path: Path, name: str, local_name: str) -> Path:
+    """Rewrite member ``name``'s local-header name to ``local_name`` (same length)."""
+    assert len(name) == len(local_name)
+    local, _ = record_offsets(path, name)
+    return patch(path, local + 30, local_name.encode("ascii"))
+
+
+def set_method(path: Path, name: str, method: int) -> Path:
+    """Give member ``name`` a compression method in both records (99: AES, unsupported)."""
+    local, central = record_offsets(path, name)
+    patch(path, local + 8, struct.pack("<H", method))
+    return patch(path, central + 10, struct.pack("<H", method))
+
+
+class TestS50LocalHeaderName:
+    @pytest.mark.parametrize(
+        ("member", "local_name", "read_by"),
+        [
+            ("pkg/a.py", "pkg/b.py", None),
+            ("pkg/a.py", "../a.pyc", None),
+            ("draftsmith/__init__.py", "draftsmith/__INIT__.py", "V2"),
+            ("botocore/cacert.pem", "botocore/cacert.PEM", "V4"),
+            ("cryptolike/_rust.abi3.so", "cryptolike/_rust.abi3.SO", "V6"),
+        ],
+        ids=["unread-member", "traversal", "read-by-v2", "read-by-v4", "read-by-v6"],
+    )
+    def test_ac27_s50_a_local_name_that_differs_is_a_v0_line_and_no_traceback(
+        self,
+        verifier: ModuleType,
+        tmp_path: Path,
+        source: Path,
+        member: str,
+        local_name: str,
+        read_by: str | None,
+    ) -> None:
+        """The three members V2, V4 and V6 read: ``zipfile`` raises on each
+        when it opens it, which used to end the verifier in a traceback."""
+        archive = base_archive(tmp_path, source, [(entry("pkg/a.py", FILE_MODE), b"A = 1\n")])
+        assert verifier.static_violations(archive, source) == [], "the control"
+        rename_locally(archive, member, local_name)
+        found = verifier.static_violations(archive, source)
+        expected = (
+            f"V0: its local header names it {local_name.encode()!r}, "
+            f"not as the central directory does: {member!r}"
+        )
+        assert v0_lines(found) == [expected], found
+        if read_by is None:
+            assert found == [expected]
+        else:
+            others = [line for line in found if not line.startswith("V0")]
+            assert [line.split(":", 1)[0] for line in others] == [read_by], found
+            assert member in others[0] and "BadZipFile" in others[0], others
+        completed = run_cli(archive)
+        assert completed.returncode == 1, completed.stdout + completed.stderr
+        assert "Traceback" not in completed.stderr, completed.stderr
+        assert expected in completed.stdout.splitlines(), completed.stdout
+
+    def test_ac27_s50_the_same_bytes_under_another_encoding_flag_differ(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """``zipfile`` compares decoded names, so an ASCII name with the UTF-8
+        flag set in one record only passes it; V0 compares what each record
+        declares."""
+        archive = base_archive(tmp_path, source, [(entry("pkg/a.py", FILE_MODE), b"A = 1\n")])
+        local, _ = record_offsets(archive, "pkg/a.py")
+        (flags,) = struct.unpack_from("<H", archive.read_bytes(), local + 6)
+        patch(archive, local + 6, struct.pack("<H", flags | 0x800))
+        with zipfile.ZipFile(archive) as opened:
+            assert opened.read("pkg/a.py") == b"A = 1\n", "the premise: zipfile accepts it"
+        assert verifier.static_violations(archive, source) == [
+            "V0: its local header encodes its name differently from the central directory: "
+            "'pkg/a.py'"
+        ]
+
+    def test_ac27_s50_no_local_header_at_the_offset_is_a_v0_line(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        archive = base_archive(tmp_path, source)
+        local, _ = record_offsets(archive, "draftsmith/__init__.py")
+        patch(archive, local, b"XX")
+        found = verifier.static_violations(archive, source)
+        assert "V0: no local header at its offset: 'draftsmith/__init__.py'" in found, found
+        assert rules(found) == {"V0", "V2"}, found
+        assert "Traceback" not in run_cli(archive).stderr
+
+    def test_ac27_s50_v0_reads_no_member_data(
+        self, verifier: ModuleType, tmp_path: Path, source: Path
+    ) -> None:
+        """Every member stored with a method ``zipfile`` cannot decompress:
+        V0 still judges all of them, from the headers alone, and finds
+        nothing; the rules that read data name each member they could not."""
+        archive = base_archive(tmp_path, source)
+        with zipfile.ZipFile(archive) as opened:
+            names = [info.orig_filename for info in opened.infolist()]
+        for name in names:
+            set_method(archive, name, 99)
+        with zipfile.ZipFile(archive) as opened, pytest.raises(NotImplementedError):
+            opened.read(names[0])
+        assert verifier.v0_violations(archive) == []
+        found = verifier.static_violations(archive, source)
+        assert rules(found) == {"V2", "V4", "V6"}, found
+        assert all("cannot read" in line or "cannot be read" in line for line in found), found
+        completed = run_cli(archive)
+        assert completed.returncode == 1 and "Traceback" not in completed.stderr
+
+    def test_ac27_s50_v7_reports_a_member_that_cannot_be_extracted(
+        self, verifier: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Well-formed headers, corrupt data: V0 holds, and V7 says it cannot
+        extract instead of raising."""
+        monkeypatch.setattr(verifier, "v7_platform_problem", lambda: None)
+        stub = stub_archive(verifier, tmp_path)
+        local, _ = record_offsets(stub, "lambda_handler.py")
+        data = stub.read_bytes()
+        (name_length, extra_length) = struct.unpack_from("<HH", data, local + 26)
+        start = local + 30 + name_length + extra_length
+        patch(stub, start, bytes([data[start] ^ 0xFF]))
+        assert verifier.v0_violations(stub) == []
+        (line,) = verifier.check_v7(stub)
+        assert line.startswith("V7: the archive cannot be extracted: "), line
+
+
+class TestS50FileAndDirectory:
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            (
+                [(entry("pkg/x", FILE_MODE), b"a"), (entry("pkg/x/y.py", FILE_MODE), b"b")],
+                "V0: the file 'pkg/x' is also a directory of 'pkg/x/y.py'",
+            ),
+            (
+                [(entry("pkg/x/y.py", FILE_MODE), b"b"), (entry("pkg/x", FILE_MODE), b"a")],
+                "V0: the file 'pkg/x' is also a directory of 'pkg/x/y.py'",
+            ),
+            (
+                [(entry("pkg/x", FILE_MODE), b"a"), (entry("pkg/x/deep/er.py", FILE_MODE), b"b")],
+                "V0: the file 'pkg/x' is also a directory of 'pkg/x/deep/er.py'",
+            ),
+            (
+                [(entry("pkg/x", FILE_MODE), b"a"), (entry("pkg/x/z/", DIR_MODE), b"")],
+                "V0: the file 'pkg/x' is also a directory of 'pkg/x/z/'",
+            ),
+            (
+                [(entry("lambda_handler.py/x", FILE_MODE), b"b")],
+                "V0: the file 'lambda_handler.py' is also a directory of 'lambda_handler.py/x'",
+            ),
+        ],
+        ids=["file-first", "file-last", "deeper", "directory-entry-below", "the-entry-module"],
+    )
+    def test_ac27_s50_a_file_that_is_a_prefix_directory_is_refused(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any, expected: str
+    ) -> None:
+        archive = base_archive(tmp_path, source, extra)
+        found = verifier.static_violations(archive, source)
+        assert v0_lines(found) == [expected], found
+        completed = run_cli(archive)
+        assert completed.returncode == 1, completed.stdout + completed.stderr
+        assert "Traceback" not in completed.stderr, completed.stderr
+        assert expected in completed.stdout.splitlines(), completed.stdout
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            [(entry("pkg/x/", DIR_MODE), b""), (entry("pkg/x/y.py", FILE_MODE), b"b")],
+            [(entry("pkg/x/y.py", FILE_MODE), b"b"), (entry("pkg/x/", DIR_MODE), b"")],
+            [(entry("pkg/x.py", FILE_MODE), b"a"), (entry("pkg/x/y.py", FILE_MODE), b"b")],
+            [(entry("pkg/xy", FILE_MODE), b"a"), (entry("pkg/x/y.py", FILE_MODE), b"b")],
+        ],
+        ids=["directory-entry", "directory-entry-last", "sibling-module", "shared-stem"],
+    )
+    def test_ac27_s50_control_a_directory_entry_beside_its_contents_passes(
+        self, verifier: ModuleType, tmp_path: Path, source: Path, extra: Any
+    ) -> None:
+        assert verifier.static_violations(base_archive(tmp_path, source, extra), source) == []
+
+    def test_s50_the_rule_is_pure_over_names(self, verifier: ModuleType) -> None:
+        assert verifier.v0_prefix_problems(["a/b/c", "a/b", "a/"]) == [
+            "V0: the file 'a/b' is also a directory of 'a/b/c'"
+        ]
+        assert verifier.v0_prefix_problems(["a/", "a/b/", "a/b/c"]) == []
+        assert verifier.v0_prefix_problems([]) == []

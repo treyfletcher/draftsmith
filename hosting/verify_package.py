@@ -15,8 +15,11 @@ rule is computed here from R72's wording and the working tree alone:
 * **V0** — every member name, directory entries included, is a canonical
   relative POSIX path; no two members share a path; no member is a symbolic
   link; no member carries an Info-ZIP Unicode Path extra field (``0x7075``)
-  in its central-directory or its local-header record (S49). Checked first;
-  the other rules still run, and V7 extracts nothing V0 refused.
+  in its central-directory or its local-header record (S49); every local
+  header names its member byte for byte as the central directory does, and
+  no file's path is a directory of another member's path (S50). Judged
+  without extracting or decompressing anything. Checked first; the other
+  rules still run, and V7 extracts nothing V0 refused.
 * **V1** — the root holds ``lambda_handler.py`` and ``draftsmith/``.
 * **V2** — every working-tree file under ``draftsmith/``, other than the two
   omitted adapters and bytecode, is in the archive with identical bytes, and
@@ -37,7 +40,9 @@ rule is computed here from R72's wording and the working tree alone:
   itself as failed rather than passing unchecked.
 
 V0 to V6 are pure functions over the archive's member list and bytes; V7 is
-the only rule that executes anything.
+the only rule that executes anything. Whatever the archive holds, the result
+is named rule lines and never a traceback: a member that cannot be read is a
+violation of the rule that needed to read it (S50).
 
 Every rule judges a member by its **stored** name — the central directory's
 name bytes, cut at a NUL as every ``zipfile`` cuts them — never by
@@ -321,7 +326,9 @@ def v0_record_reasons(info: zipfile.ZipInfo, local: LocalHeader | str) -> list[s
 
     A Unicode Path extra field (``0x7075``) in either record is one reason,
     whatever name the field holds and whether or not a ``zipfile`` would
-    apply it (S49).
+    apply it (S49). The local header's name must be the central directory's
+    byte for byte, under the same encoding flag: an extractor that reads
+    local headers would otherwise write another file (S50).
     """
     central, _ = extra_field_records(info.extra)
     unicode_path = any(header_id == UNICODE_PATH_EXTRA_ID for header_id, _ in central)
@@ -335,6 +342,14 @@ def v0_record_reasons(info: zipfile.ZipInfo, local: LocalHeader | str) -> list[s
         )
         if overrun:
             reasons.append("a malformed extra field in its local header")
+        if local.name != central_name_bytes(info):
+            reasons.append(
+                f"its local header names it {local.name!r}, not as the central directory does"
+            )
+        elif (local.flag_bits ^ info.flag_bits) & UTF8_NAME_FLAG:
+            reasons.append(
+                "its local header encodes its name differently from the central directory"
+            )
     if unicode_path:
         reasons.insert(0, "Unicode Path extra field (0x7075)")
     return reasons
@@ -347,6 +362,10 @@ def check_v0_records(infos: Iterable[zipfile.ZipInfo], raw: BinaryIO) -> list[st
         for info in infos
         for reason in v0_record_reasons(info, read_local_header(raw, info.header_offset))
     ]
+
+
+class UnreadableMember(Exception):
+    """A member whose bytes ``zipfile`` cannot produce (corrupt, encrypted, unsupported)."""
 
 
 class UnreadableArchive(Exception):
@@ -407,7 +426,31 @@ def check_v0(infos: Iterable[zipfile.ZipInfo]) -> list[str]:
         for key, count in sorted(seen.items())
         if count > 1
     ]
-    return problems
+    return problems + v0_prefix_problems([member_name(info) for info in infos])
+
+
+def v0_prefix_problems(names: Iterable[str]) -> list[str]:
+    """Files whose path is a proper prefix directory of another member's path. Pure.
+
+    A file ``pkg/x`` beside ``pkg/x/y.py`` is refused (S50): extracting both
+    needs ``pkg/x`` to be a file and a directory at once, and what an
+    extractor does then depends on the order. A directory entry ``pkg/x/``
+    beside its contents is how a directory is meant to be stored. A file and
+    a directory entry of the same path are a repeat, reported above.
+    """
+    names = sorted(names)
+    files = {name for name in names if not name.endswith("/")}
+    under: dict[str, str] = {}
+    for name in names:
+        components = (name[:-1] if name.endswith("/") else name).split("/")
+        for end in range(1, len(components)):
+            prefix = "/".join(components[:end])
+            if prefix in files:
+                under.setdefault(prefix, name)
+    return [
+        violation("V0", f"the file {prefix!r} is also a directory of {name!r}")
+        for prefix, name in sorted(under.items())
+    ]
 
 
 def check_v1(names: Iterable[str]) -> list[str]:
@@ -428,11 +471,14 @@ def check_v2(read: Callable[[str], bytes], names: Iterable[str], source_root: Pa
     problems = [
         violation("V2", f"missing {name}") for name in sorted(expected.keys() - present)
     ]
-    problems += [
-        violation("V2", f"differs from the working tree: {name}")
-        for name in sorted(expected.keys() & present)
-        if read(name) != expected[name].read_bytes()
-    ]
+    for name in sorted(expected.keys() & present):
+        try:
+            same = read(name) == expected[name].read_bytes()
+        except UnreadableMember as error:
+            problems.append(violation("V2", f"cannot read {name}: {error}"))
+            continue
+        if not same:
+            problems.append(violation("V2", f"differs from the working tree: {name}"))
     problems += [
         violation("V2", f"not in the working tree: {name}")
         for name in sorted(present - expected.keys())
@@ -543,7 +589,10 @@ def check_v4(read: Callable[[str], bytes], names: Iterable[str]) -> list[str]:
     problems = []
     for name in sorted(names):
         if name == EXEMPT_CA_BUNDLE:
-            reason = ca_bundle_problem(read(name))
+            try:
+                reason = ca_bundle_problem(read(name))
+            except UnreadableMember as error:
+                reason = f"cannot be read ({error})"
             if reason is not None:
                 problems.append(violation("V4", f"exempted CA bundle {reason}: {name}"))
             continue
@@ -645,7 +694,10 @@ def check_v6(read_header: Callable[[str], bytes], names: Iterable[str]) -> list[
     for name in sorted(names):
         base = PurePosixPath(name).name
         needs_header = is_shared_object(name) or base.endswith((".pyd", ".dylib", ".dll"))
-        reason = v6_reason(name, read_header(name) if needs_header else b"")
+        try:
+            reason = v6_reason(name, read_header(name) if needs_header else b"")
+        except UnreadableMember as error:
+            reason = f"cannot read its header ({error})"
         if reason is not None:
             problems.append(violation("V6", f"{reason}: {name}"))
     return problems
@@ -674,11 +726,19 @@ def static_violations(
         by_name = {member_name(info): info for info in infos}
 
         def read(name: str) -> bytes:
-            return archive.read(by_name[name])
+            info = by_name[name]
+            try:
+                return archive.read(info)
+            except Exception as error:  # whatever zipfile raises, the member is refused
+                raise UnreadableMember(f"{type(error).__name__}: {error}") from error
 
         def read_header(name: str) -> bytes:
-            with archive.open(by_name[name]) as handle:
-                return handle.read(20)
+            info = by_name[name]
+            try:
+                with archive.open(info) as handle:
+                    return handle.read(20)
+            except Exception as error:  # whatever zipfile raises, the member is refused
+                raise UnreadableMember(f"{type(error).__name__}: {error}") from error
 
         return [
             *check_v0(infos),
@@ -867,7 +927,10 @@ def check_v7(zip_path: Path, source_root: Path = REPO_ROOT) -> list[str]:
             unsafe = safe_to_extract(archive.namelist())
             if unsafe:
                 return [violation("V7", f"refusing to extract unsafe member names: {unsafe[:5]}")]
-            archive.extractall(root)
+            try:
+                archive.extractall(root)
+            except Exception as error:  # a member V0 cannot see into, e.g. a bad CRC
+                return [violation("V7", f"the archive cannot be extracted: {error}")]
         completed = subprocess.run(
             [sys.executable, "-I", "-S", "-c", V7_PROGRAM, root, *expected_fonts],
             capture_output=True,
