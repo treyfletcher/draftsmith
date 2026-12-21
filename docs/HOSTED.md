@@ -262,28 +262,42 @@ the apply's outputs. Attach the run's log to the increment's test report
 
 *If the first deploy's distribution create is refused* (an authorization
 error on `CreateDistribution`, `CreateDistributionWithTags` or `TagResource`):
-this can happen, and it fails safe. The deploy policy's
+this is likely, and it fails safe. The deploy policy's
 `TagDistributionOnCreate` statement grants nothing, because the condition key
 it relies on, `cloudfront:CreateAction`, does not exist; if CloudFront
-authorizes the tags of a create through `TagResource`, the role cannot create
-a tagged distribution (R92, S56). **Never widen the deploy role to get past
+authorizes the tags of a create through `TagResource`, as published mappings of
+the call say it does, the role cannot create a tagged distribution (R92, S56). **Never widen the deploy role to get past
 it.** Do one of these instead:
 
-- **A one-time manual step with your own administrator credentials.** If the
-  failed run left a distribution behind without the tag, add the tag to that
-  one distribution:
+- **Create the distribution once, with your own administrator credentials.** A
+  refused create leaves no distribution behind: the tags travel in the same
+  request. It does leave the table, the log group, the function and its URL,
+  recorded in the state, and nobody can invoke the function yet, because its
+  two permissions are created after the distribution. Set up a private copy as
+  in [Running `infra/demo` yourself](#running-infrademo-yourself), then:
+
+  ```bash
+  terraform apply -var-file=demo.tfvars -target=aws_cloudfront_distribution.demo
+  ```
+
+  Read the plan before you type `yes`: it must create one distribution and
+  destroy nothing. `-target` leaves the permissions out, so CloudFront cannot
+  reach the function until the workflow has deployed an archive it verified.
+  Then dispatch `deploy` again. The distribution was created with the
+  `project=draftsmith-demo` tag and is in the state, so every deploy-role
+  statement applies to it through `aws:ResourceTag`.
+- **If a distribution of the demo exists that the state does not hold** (its
+  comment is `draftsmith hosted demo (draftsmith-demo)`; check that before
+  anything else), tag it and import it. The tag alone is not enough: the next
+  deploy would not know the distribution and would try to create a second one.
 
   ```bash
   aws cloudfront tag-resource \
     --resource "arn:aws:cloudfront::<account id>:distribution/<its id>" \
     --tags 'Items=[{Key=project,Value=draftsmith-demo}]'
+  terraform import -var-file=demo.tfvars aws_cloudfront_distribution.demo <its id>
   ```
 
-  If nothing was created, create the distribution yourself (for instance by
-  applying `infra/demo` once with your own credentials and the same inputs the
-  workflow uses). Either way, once the distribution carries
-  `project=draftsmith-demo`, every deploy-role statement applies to it
-  through `aws:ResourceTag`, so dispatch `deploy` again.
 - **Or ask for a new ruling** from the PM, quoting the actual error message.
 
 **7. Activate the cost tag, by hand.** The first deploy put
@@ -342,6 +356,48 @@ with AC37.
 Re-apply the bootstrap unpinned (`distribution_id` empty) only if the
 distribution must ever be replaced; until you do, any change that would
 replace it fails with an authorization error.
+
+### Running `infra/demo` yourself
+
+The workflow is the only thing that applies this root in normal operation. Your
+own administrator credentials are needed for it when the first distribution
+create was refused (step 6) or a killed run left the state locked. Make sure no
+run of the workflow is queued, waiting for approval or in progress. From the
+repository root, at the commit the workflow last ran:
+
+```bash
+python3 hosting/build_package.py
+ARCHIVE="$PWD/dist/draftsmith-lambda.zip"
+mkdir -p ~/draftsmith-demo-root
+cp -R infra/demo/. ~/draftsmith-demo-root/
+cd ~/draftsmith-demo-root
+cat > demo.tfvars <<EOF
+aws_region               = "us-east-1"
+package_path             = "$ARCHIVE"
+execution_role_arn       = "<DEMO_EXECUTION_ROLE_ARN>"
+origin_access_control_id = "<DEMO_ORIGIN_ACCESS_CONTROL_ID>"
+# custom_domain          = "<DEMO_CUSTOM_DOMAIN>"        # both, if they are set
+# acm_certificate_arn    = "<DEMO_ACM_CERTIFICATE_ARN>"
+EOF
+terraform init -lockfile=readonly \
+  -backend-config="bucket=<DEMO_STATE_BUCKET>" \
+  -backend-config="key=demo/terraform.tfstate" \
+  -backend-config="workspace_key_prefix=demo/workspaces" \
+  -backend-config="region=us-east-1" \
+  -backend-config="use_lockfile=true" \
+  -backend-config="encrypt=true"
+terraform state list
+```
+
+Each `<DEMO_…>` is the value of that environment variable. The backend
+settings are the workflow's own, so this is the same state: `terraform state
+list` must show the demo's resources. If it shows nothing after a deploy, stop:
+you are looking at another state, and an apply would try to build a second demo.
+
+**A state left locked.** A run that was cancelled or timed out can leave its
+lock behind, and later runs then stop with `Error acquiring the state lock` and
+the lock's id. Once you are sure no run is in progress, release it from this
+directory with `terraform force-unlock <lock id>`, and dispatch again.
 
 ## Deploy, disable, re-enable
 

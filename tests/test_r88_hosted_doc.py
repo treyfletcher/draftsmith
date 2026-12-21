@@ -646,3 +646,83 @@ class TestQuotedVersionsNameTheirJobS59:
         real = tool_pins()
         monkeypatch.setattr(f"{__name__}.tool_pins", lambda: {**real, "infra": {"1.13.0"}})
         assert version_problems(hosted()) != []
+
+
+# --- Running the demo root by hand (R88, R92): the owner's commands reach the workflow's state ---
+
+
+def whole_section(text: str, heading: str) -> str:
+    """``section``, but a ``# comment`` inside a fenced block is not a heading."""
+    level = len(heading) - len(heading.lstrip("#"))
+    lines = text.split("\n")
+    start = lines.index(heading)
+    fenced = False
+    for number in range(start + 1, len(lines)):
+        if lines[number].lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(rf"#{{1,{level}}} ", lines[number]):
+            return "\n".join(lines[start:number])
+    return "\n".join(lines[start:])
+
+
+def hand_run_problems(text: str) -> list[str]:
+    """The refused-create remedy and the private copy it works in: the same
+    backend as the workflow's, only variables the root declares and the
+    workflow passes, and a remedy that leaves the distribution in the state."""
+    problems = []
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    body = whole_section(text, "### Running `infra/demo` yourself")
+    pattern = r'-backend-config="(\w+)=([^"]*)"'
+    in_workflow = {
+        key: re.sub(r"\$\{(\w+)\}", r"<\1>", value) for key, value in re.findall(pattern, workflow)
+    }
+    in_workflow["region"] = str(variable_defaults(DEMO)["aws_region"]).strip('"')
+    if dict(re.findall(pattern, body)) != in_workflow:
+        problems.append("the backend settings are not the workflow's")
+    if "terraform init -lockfile=readonly" not in body:
+        problems.append("init does not hold to the committed provider lock")
+    given = set(re.findall(r"^(?:# )?(\w+) +=", body, re.M))
+    passed = set(re.findall(r'-var "(\w+)=', workflow))
+    if given != passed - {"demo_enabled"}:
+        problems.append(f"the variables file sets {sorted(given)}")
+    for name, value in re.findall(r'^(?:# )?(\w+) += "<(DEMO_\w+)>"', body, re.M):
+        if f'-var "{name}=${{{value}' not in workflow:
+            problems.append(f"{name} is not the environment's {value}")
+    step = whole_section(text, "## First deployment: the numbered procedure")
+    remedy = step.split("*If the first deploy's distribution create is refused*")[1]
+    remedy = remedy.split("**7. ")[0]
+    for command in (
+        "terraform apply -var-file=demo.tfvars -target=aws_cloudfront_distribution.demo",
+        "terraform import -var-file=demo.tfvars aws_cloudfront_distribution.demo",
+    ):
+        if command not in remedy:
+            problems.append(f"the remedy lacks `{command}`")
+    if "Never widen the deploy role" not in remedy:
+        problems.append("the remedy does not say the deploy role is never widened")
+    return problems
+
+
+HAND_RUN_BREAKS = {
+    "another-state-key": ("key=demo/terraform.tfstate", "key=demo/demo.tfstate"),
+    "no-state-lock": ('  -backend-config="use_lockfile=true" \\\n', ""),
+    "no-provider-lock": ("terraform init -lockfile=readonly", "terraform init"),
+    "the-wrong-role": ('"<DEMO_EXECUTION_ROLE_ARN>"', '"<DEMO_DEPLOY_ROLE_ARN>"'),
+    "an-undeclared-variable": ("origin_access_control_id = ", "origin_access_control = "),
+    "tagged-but-not-imported": (
+        "  terraform import -var-file=demo.tfvars aws_cloudfront_distribution.demo <its id>\n",
+        "",
+    ),
+    "a-whole-apply": (" -target=aws_cloudfront_distribution.demo", ""),
+}
+
+
+class TestRunningTheDemoRootByHandR88:
+    def test_r88_the_commands_reach_the_workflows_state(self) -> None:
+        assert hand_run_problems(hosted()) == []
+
+    @pytest.mark.parametrize("case", list(HAND_RUN_BREAKS))
+    def test_r88_control_a_broken_command_is_seen(self, case: str) -> None:
+        old, new = HAND_RUN_BREAKS[case]
+        text = hosted()
+        assert old in text, old
+        assert hand_run_problems(text.replace(old, new, 1)) != []
