@@ -40,3 +40,26 @@ def test_ac28_s51_each_sample_in_a_root_is_refused_by_name(
     assert root_file_problems(copy) == [], "the control: the copy passes"
     (copy / sample).write_text(AC28_SAMPLES[sample], encoding="utf-8")
     assert root_file_problems(copy) == [f"file {sample} is not a .tf file"]
+
+
+@pytest.mark.parametrize(
+    ("name", "directory"),
+    [("bootstrap", "tests"), ("demo", "policies"), ("demo", "modules"), ("bootstrap", "mocks")],
+)
+def test_r80_s51_a_root_holds_only_its_own_directory(
+    tmp_path: Path, name: str, directory: str
+) -> None:
+    """The demo's ``tests/`` and the bootstrap's ``policies/`` are each
+    allowed in their own root only."""
+    copy = copy_root(tmp_path, ROOTS[name])
+    (copy / directory).mkdir(exist_ok=True)
+    (copy / directory / "x.tf").write_text("", encoding="utf-8")
+    assert root_file_problems(copy) == [f"directory {directory}"]
+
+
+def test_r80_s51_control_each_roots_own_directory_passes(tmp_path: Path) -> None:
+    demo = copy_root(tmp_path / "a", ROOTS["demo"])
+    (demo / "tests").mkdir()
+    assert root_file_problems(demo) == []
+    assert (ROOTS["bootstrap"] / "policies").is_dir()
+    assert root_file_problems(copy_root(tmp_path / "b", ROOTS["bootstrap"])) == []
