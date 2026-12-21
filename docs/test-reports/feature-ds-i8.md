@@ -12,9 +12,32 @@ files = ["draftsmith", "hosting"]`), `64ed57d` (`docs/HOSTED.md`, README)
 and `661617b` (PR description). `.github/workflows/deploy.yml` came in
 earlier on the branch.
 
-**Two low-severity bugs were found, both in `hosting/smoke.py`. Each is a
-strict expected-failure, so the branch is red on the zero-known-bugs test
-only, as S37 permits for an intermediate commit.**
+**Follow-up (2026-12-21).** Since the first pass (`c93bb03`):
+
+- the coder fixed BUG-16 (`28c8bd1`) and BUG-17 (`fc11019`);
+- the PM ruled on S56–S59 (`eaa1c9e`);
+- the coder made the gate refuse redirects (`737d2a0`, S57) and added the S56
+  runbook text (`f6db82c`).
+
+**Both bugs are fixed.** Their seven strict expected-failures are plain
+tests, and the zero-known-bugs test passes unedited.
+
+- **BUG-16's closed set lets nothing identifying through** (verdict under
+  BUG-16). 26 new tests show that an out-of-set value in each printed field
+  never appears, and that an in-set value does.
+- **S57:** 9 redirect tests.
+- **S59:** the coder's `docs/HOSTED.md` patch, applied in the same commit as
+  the property test that replaces the old pin.
+- **N19:** one survivor among 12 new mutants, closed with 3 tests.
+
+**At the head (`59084cf`), the offline suite is green on 3.11.18, 3.12.3 and
+3.13.18: 5,715 passed, 6 skipped, 4 deselected, 0 failed, no markers (5,725
+collected).** The first pass's text below is kept for the record. Where the
+follow-up changed it, the text says so.
+
+(First pass:) **Two low-severity bugs were found, both in `hosting/smoke.py`.
+Each is a strict expected-failure, so the branch is red on the
+zero-known-bugs test only, as S37 permits for an intermediate commit.**
 
 - **BUG-16.** The smoke output can carry the session id. Problem lines quote
   header values and stage names from the deployment verbatim.
@@ -25,7 +48,34 @@ found wrong. All 38 mutants were killed.
 
 ## Result summary
 
-**At `ab98b0f` (the last test commit; this report adds no test):**
+**At `59084cf`, after the follow-up:**
+
+- **Offline (`tests/`) on Python 3.11.18, 3.12.3 and 3.13.18,** with CI's
+  seven credential variables and the sandbox's `AWS_CA_BUNDLE` and
+  `ANTHROPIC_BASE_URL` unset: **5,715 passed, 6 skipped, 4 deselected,
+  0 failed, 0 xfailed** (5,725 collected). Identical on all three.
+- **Browser:** 74 passed.
+- **`ruff check .`** is clean on all three. **`mypy`** (41 files) is clean on
+  all three, and so is the `package` job's strict step.
+- **490 increment-8 tests** (444 at the first pass), plus the 2 R66 tests
+  among them as before. The follow-up added:
+  - 26 tests in `test_r87_smoke.py` (BUG-16's closed set);
+  - 9 in `test_r86_r89_deploy_workflow.py` (S57);
+  - a net 8 in `test_r88_hosted_doc.py` (S59: the old pin replaced by 9
+    tests);
+  - 3 more in `test_r87_smoke.py` (survivor N19).
+- **Mutation:** the 38 first-pass mutants were re-run against the fixed code
+  and 12 new ones were added. All 50 are killed, after one re-spelling
+  (N06, whose target text the fix rewrote) and one closed survivor (N19). Details
+  are under "Mutation check".
+- **Every follow-up commit was run in full in a scratch clone and is green,**
+  and `ruff check .` is clean at each. Each one that moved the count changed
+  it (S43).
+- **What I edited:** apart from `tests/`, the count and this report, my
+  only change is the coder's `docs/HOSTED.md` patch for S59, applied
+  unchanged in `8a0659b` and attributed in the commit message.
+
+**At `ab98b0f` (the end of the first pass), kept for the record:**
 
 - **Offline (`tests/`) results were identical on Python 3.11.18, 3.12.3 and
   3.13.18.** The suites ran with CI's seven credential variables unset, and with
@@ -487,13 +537,15 @@ The narrowed scan of `fa5c381` is factored into `server_files()` and
 | **AC35**, the judgement | passes selected and protected branches, a team, a wait timer as well, admins not bypassing; fails no rules, a wait timer only, an empty list, all branches (null and absent), restricting nothing, another name, unreadable answers of seven kinds | `TestTheGateJudgementAC35` | PASS |
 | AC35, the program | `fetch` and `main` with `urlopen` patched; refusals before asking; the ref; oversized bodies; the token never printed; two subprocess runs | `TestTheGateProgramR89`, `TestTheGateAsTheStepRunsIt` | PASS |
 | AC35, "first step for every action, precedes the role, no `if:`/`continue-on-error`" | step 0 of each job is exactly the gate with `GH_TOKEN`; it runs first. Samples: missing, after checkout, `if:`, `continue-on-error`, without the token, without `-I`, another program, the role assumed first (AC35's sample) | `TestTheWorkflowAsReadR86`, `…AsRunR86` | PASS |
+| AC35 (2026-12-21, S57), redirects | 301/302/303/307/308 from a loopback stub fail the gate, one request carries the token, the target sees none; same-server redirect not followed; a 200 passes; the premise control | `TestTheGateFollowsNoRedirectS57` | PASS |
 | AC35 (2026-12-21), ruff and `mypy --strict` | the extracted program passes both; a program with a duplicate import fails ruff; one untyped def fails mypy | `TestTheGateProgramIsLintedAndTypedAC35` | PASS |
 | **AC31**, in-process | L1, L2 and L6 pass through `TestClient` and through the Lambda entry module; every POST's digest is its body's; a wrong digest is refused and fails L1 | `TestWalkthroughInProcessAC31` | PASS |
 | AC31, each named input fails its check | localhost app (L1); API hit, no `no-store`, a static file never hit (L2); direct 200, `NONE`, `*` principal, a third statement, a wrong source ARN (L3); an extra env key (L4); absent concurrency, absent maxima, TTL disabled, no retention (L5); a font with other bytes, a changed CSP (L6); and the rest of the L1–L7 table above | `TestL1…`–`TestL7…`, `TestTheRunAC31` | PASS |
-| AC31 / R87, "prints no session id and no transcript text" | six deployments, none prints an id or an answer; control | `TestNothingSecretIsPrintedR87` | PASS, **except BUG-16** (strict xfail, 2) |
-| R87 L3, "a source-ARN condition equal to this distribution's ARN" | — | `test_bug17_…` | **BUG-17** (strict xfail, 5); 3 positive controls PASS |
+| AC31 / R87, "prints no session id and no transcript text" | six deployments, none prints an id or an answer; control; BUG-16's two cases; for each of 11 printed fields an out-of-set value never appears and an in-set one does; no member names, actions or keys listed; a deployment echoing the id everywhere | `TestNothingSecretIsPrintedR87`, `TestOnlyTheClosedSetIsPrintedBUG16` | PASS (BUG-16 fixed, `28c8bd1`) |
+| R87 L3, "a source-ARN condition equal to this distribution's ARN" | five negated or `IfExists` operators fail; another operator beside a correct `ArnLike` is reported; three positive operators pass | `test_bug17_…` | PASS (BUG-17 fixed, `fc11019`) |
 | R87, the script | standard library only; literals pinned; `main` exit codes; evidence loading; the transport; workflow agreement; names declared by the root | `TestTheScriptR87`, `TestMain`, `TestHttpsTransport`, `TestWorkflowAndScriptAgree` | PASS |
 | **AC33** | variables of both roots and the environment, defaults, outputs; ceiling figures recomputed; both stop commands; the unbounded residual; cost-tag activation, both waits, the effectiveness check, the blind spots, the account-wide budget; every amount a suggestion; the S54 statement; README link; the deploy row; Terraform pin; links. Controls on each | `test_r88_hosted_doc.py` | PASS |
+| R88 (2026-12-21, S59), quoted versions | every quoted `x.y.z` names exactly the jobs that pin it; no "CI pins" without a job; 5 samples and a changed pin fail | `TestQuotedVersionsNameTheirJobS59` | PASS |
 | R66 (2026-12-21), the narrowed scan | the scope and matching on a stand-in tree; `smoke.py` names the header and is out of scope | `test_r66_page_digest.py` | PASS |
 | R69 (2026-12-21) | the property from `fa5c381` holds with `files = ["draftsmith", "hosting"]` | `test_r68_r69_boundaries.py` | PASS |
 | **AC32**, **AC37** | — | — | **Live-only** (below) |
@@ -538,7 +590,69 @@ Nothing here was attempted offline. These are what the first two live runs
 
 ## Bugs found
 
-### BUG-16 — the smoke output can carry the session id (R87: "prints no session id") — OPEN, low
+### BUG-16 — the smoke output can carry the session id (R87: "prints no session id") — FIXED in `28c8bd1`
+
+**The fix.** A value received from the deployment is printed only if it is
+a whole number or in a closed set the script defines:
+
+- the five stage names;
+- CloudFront's own `X-Cache` forms, matched in full;
+- the app's two `Cache-Control` values;
+- `AWS_IAM` and `NONE`.
+
+Anything else prints as "an unexpected value". In addition:
+
+- zip member names, policy actions and environment keys are no longer
+  listed;
+- a transport error's detail is shown only when it has an exception class
+  name's shape (letters only, ending `Error`, `Exception` or `Timeout`);
+- the configured hostname is printed only when it has a hostname's shape.
+
+**Verdict: accepted. Nothing identifying gets through.** I read every
+interpolation in `smoke.py` and checked what each can contain:
+
+- **Fixed strings.** The four closed sets and the stage names are fixed
+  strings, so they can carry no session data. `X-Cache` is matched in full,
+  so a suffix makes the value unexpected.
+- **Whole numbers.** These come from three places:
+  - HTTP status codes, which `http.client` limits to three digits;
+  - header and statement counts;
+  - the AWS evidence and the owner's plan variables, which the deployment's
+    HTTP answers cannot reach.
+- **Error kinds.** A session id is hex with hyphens, which the error-kind
+  pattern cannot match.
+- **The hostname.** It comes from the owner's configuration, not from the
+  deployment.
+
+The one residue is a covert channel. A deliberately hostile deployment could
+encode bits in, for example, how many `X-Cache` headers each step returns.
+That is not a bug: such a deployment already holds every session id and can
+publish it anywhere. R87's concern is an accidental echo into a public log,
+and that is closed.
+
+**New tests:** `TestOnlyTheClosedSetIsPrintedBUG16`.
+
+- 11 fields, each given an out-of-set value carrying a marker that must not
+  appear, and an in-set value that must appear (so the absence is not
+  vacuous). The fields are:
+  - the stage after a step;
+  - the stage read back;
+  - Cache-Control;
+  - X-Cache;
+  - AuthType;
+  - reserved concurrency;
+  - a table maximum;
+  - log retention;
+  - a configured value;
+  - a transport error;
+  - the configured hostname.
+- Zip member names, policy actions and environment keys are not listed.
+- A deployment that appends the session id to every header and stage prints
+  no id and does print "an unexpected value".
+
+All 17 of the new failure cases fail on the pre-fix `smoke.py`.
+
+(First pass:)
 
 `hosting/smoke.py` keeps the id out of its own labels (`walk()` labels never
 name it), but several problem lines quote values the deployment sent,
@@ -568,7 +682,19 @@ repository is public.
 - **When fixed:** the two cases' strict `xfail` marker must be removed (my
   edit); the control stays.
 
-### BUG-17 — L3 accepts a negated or IfExists source-ARN condition (R87 L3) — OPEN, low
+### BUG-17 — L3 accepts a negated or IfExists source-ARN condition (R87 L3) — FIXED in `fc11019`
+
+**The fix.** A source ARN counts only under `SOURCE_ARN_OPERATORS` =
+{`ArnLike`, `ArnEquals`, `StringEquals`}. Any other operator naming
+`aws:SourceArn` is an L3 problem of its own, even beside a correct
+`ArnLike`.
+
+The five cases now pass as plain tests. The second half of the fix was
+untested (mutant N19 survived), so three cases now pin it with the exact
+line. That behaviour is stricter than R87 requires: conditions are ANDed, so
+such a statement is no wider. It is harmless.
+
+(First pass:)
 
 `_source_arns` collects `aws:SourceArn` from **every** condition operator.
 So a statement for `cloudfront.amazonaws.com` whose condition is
@@ -667,9 +793,81 @@ sentence exists, so that a reworded document cannot silently turn the control
 into a no-op. This is the intended failure of a stale anchor, not a check
 judging prose. C07 replaced C05 as the prose control and survived.
 
+### Follow-up: the fixes, S57 and S59
+
+All 38 first-pass mutants were re-run against the fixed code, with 573 tests
+in scope. All are killed again. One was re-spelt: N06's target sentence was
+rewritten by BUG-16's fix, so it now disables the premise check
+(`if custom_url is None and not dns_pending:` → `if False:`).
+
+12 new mutants are listed below. All are killed, N19 after its survivor was
+closed.
+
+| Id | Mutant | Killed by |
+| --- | --- | --- |
+| M18 | **the gate's redirect handler restored** (`build_opener()` without `RefuseRedirects`) | `test_s57_a_redirect_fails_the_gate_and_the_token_goes_once[301]` |
+| M19 | `RefuseRedirects` keeps the base class's `redirect_request` (method renamed away) | same |
+| N18 | BUG-17 reopened: `ArnLikeIfExists` counts as a source-ARN operator | `test_bug17_l3_refuses_a_negated_source_arn_condition[ArnLikeIfExists]` |
+| N19 | BUG-17's second half dropped: another operator beside `ArnLike` not reported | **survived** (573 passed); closed by `test_bug17_another_operator_beside_a_correct_arnlike_is_reported` (`59084cf`) |
+| N20 | BUG-16 reopened: any stage shown | `test_bug16_an_out_of_set_value_never_appears[stage after a step]` |
+| N21 | any Cache-Control shown | `test_bug16_an_id_echoed_by_the_deployment_is_not_printed[cache-control]` |
+| N22 | X-Cache matched by prefix, not in full | `…_not_printed[x-cache]` |
+| N23 | non-numbers shown as given | `…_never_appears[reserved concurrency]` |
+| N24 | any transport error text shown | `…_never_appears[transport error]` |
+| N25 | any hostname shown | `…_never_appears[configured hostname]` |
+| N26 | any AuthType shown | `…_never_appears[AuthType]` |
+| D05 | S59 reopened: "the Terraform version CI pins (1.12.2)" | `test_s59_every_quoted_version_names_the_job_that_pins_it` |
+
+M19's first spelling called `super().redirect_request` with a
+`type: ignore`. The strict-mypy test killed it before the redirect tests
+ran, so it proved nothing about them. It was re-spelt in a type-correct form
+and is killed by the redirect test.
+
+**Controls.** The cosmetic controls C01–C04, C06 and C07 survive again. C05
+fails as before: its sentence is the anchor of a document control, which
+asserts that the anchor exists.
+
 ## Spec flags for the PM
 
-S56 is in use on another branch; these start at S57.
+**Rulings (`eaa1c9e`, ninth set of 2026-12-21):**
+
+- **S56** (another branch): `cloudfront:CreateAction` does not exist, so
+  `TagDistributionOnCreate` grants nothing; it is kept as harmless. A refused
+  first create is remedied by the owner by hand or by a new ruling, never by
+  widening the deploy role (R88, R92). The runbook text came in `f6db82c`.
+  No new test of mine: the bootstrap policy tests (AC34) are unchanged by
+  this ruling, and the runbook prose is not asserted.
+- **S57**: the gate follows no redirect, and any 3xx fails (R89, AC35). Done
+  in `737d2a0`; tested in `TestTheGateFollowsNoRedirectS57`, against
+  loopback stubs:
+  - 301, 302, 303, 307 and 308 each fail the gate;
+  - the API stub sees exactly one request, with the bearer token;
+  - the redirect target sees none;
+  - a redirect within the same server is not followed;
+  - a 200 still passes;
+  - a control shows plain urllib *would* re-send the token.
+
+  `fetch` now calls `urllib.request.install_opener`, which is process-wide.
+  That is harmless in the one-shot program, but in the test process it would
+  leak into later tests, so the `gate` fixture restores urllib's global and a
+  test checks that it does.
+- **S58**: the coder brings the case study's unchecked figures up to date in
+  the increment's last commit (T27). I left them.
+- **S59**: any quoted tool version names the job that pins it (R88). The
+  coder's patch is applied in `8a0659b`. The old exact-sentence test is
+  replaced by the ruling as a property, read from the workflows
+  (`TestQuotedVersionsNameTheirJobS59`): in every prose paragraph that quotes
+  an `x.y.z` version, the jobs named in backticks are exactly those whose
+  steps pin the quoted versions, and no sentence has "CI" pin anything
+  without naming a job.
+  - Five samples break it: the old wording, "CI pins", a version with no
+    job, the wrong version for the job, and the v1 job misquoted. A changed
+    pin in a workflow is seen too.
+  - *Interpretation:* "tool version" is read as the three-part versions jobs
+    pin (Terraform's). Python appears as "3.12", the function's runtime and
+    lock target (R70, R71), not as a quoted tool pin.
+
+**First pass (S56 is in use on another branch; these started at S57):**
 
 - **S57 (low) — the gate sends the job token across redirects.**
   `urllib.request`'s redirect handler copies every header except
@@ -709,7 +907,11 @@ beyond `test_t14_docs.py`'s.
 
 ## For the coder
 
-Required before merge (S37: the merged head may carry no open bug marker):
+**Follow-up: nothing is required of the coder.** BUG-16, BUG-17, S57 and
+S59 are done, and S58 is the coder's in the increment's last commit, as
+ruled.
+
+(First pass:) Required before merge (S37: the merged head may carry no open bug marker):
 
 1. **BUG-16** in `hosting/smoke.py`: no deployment-supplied value in a
    problem line, or a ruling.
@@ -735,11 +937,17 @@ On `feature/ds-i8`, oldest first, from this session:
 | `92151b4` | AC30, AC35: the workflow read and run, the gate, the variables check, the subject printer; names agree with the root |
 | `836156d` | AC33: `docs/HOSTED.md` and the README |
 | `ab98b0f` | BUG-17 also covers `ForAnyValue:ArnNotLike` and `ArnLikeIfExists` |
-| (this file) | the report |
+| `c93bb03` | the report, first pass |
+| `28c8bd1`, `fc11019`, `eaa1c9e`, `737d2a0`, `f6db82c` | coder and PM: BUG-16, BUG-17, rulings on S56–S59, S57, the S56 runbook text |
+| `8262738` | BUG-16 and BUG-17 markers removed; BUG-16's closed set tested field by field |
+| `7c6ff60` | S57: the gate follows no redirect and sends its token once |
+| `8a0659b` | S59: the coder's `docs/HOSTED.md` patch with the property test that replaces the old pin |
+| `59084cf` | the extra-operator report of BUG-17's fix (survivor N19) |
+| (this file's update) | the report, follow-up |
 
-Every commit after `fa5c381` is red on the zero-known-bugs test only (S37),
-and every one that moved the count changed it (S43). `ruff check .` was clean
-at each.
+First pass: every commit after `fa5c381` is red on the zero-known-bugs test
+only (S37). Follow-up: every commit is green. Every commit that moved the
+count changed it (S43), and `ruff check .` was clean at each.
 
 ## How to run
 
