@@ -572,6 +572,28 @@ class TestL3OriginLock:
         )
         assert judge_l3(smoke, policy=policy_answer(URL, negated)) != []
 
+    @pytest.mark.parametrize("operator", ["ArnNotLike", "ArnLikeIfExists", "ForAnyValue:ArnLike"])
+    def test_bug17_another_operator_beside_a_correct_arnlike_is_reported(
+        self, smoke: ModuleType, operator: str
+    ) -> None:
+        """fc11019 as its message states it: an operator outside ArnLike,
+        ArnEquals and StringEquals naming aws:SourceArn is an L3 problem even
+        beside a correct ArnLike. (Conditions are ANDed, so such a statement
+        is no wider; R87 does not require this. It is pinned because the fix
+        claims it and it keeps the policy L3 accepts to the one shape.)"""
+        statement = policy_statement(
+            "lambda:InvokeFunction",
+            Condition={
+                "ArnLike": {"AWS:SourceArn": DISTRIBUTION_ARN},
+                operator: {"AWS:SourceArn": OTHER_DISTRIBUTION},
+            },
+        )
+        problems = judge_l3(smoke, policy=policy_answer(URL, statement))
+        assert problems == [
+            "policy statement 2 names aws:SourceArn under an operator other than "
+            "ArnEquals, ArnLike, StringEquals"
+        ]
+
     @pytest.mark.parametrize("operator", ["ArnLike", "ArnEquals", "StringEquals"])
     def test_bug17_control_the_positive_operators_pass(
         self, smoke: ModuleType, operator: str
