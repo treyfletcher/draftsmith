@@ -1,0 +1,517 @@
+# Deploy, disable or identify the hosted demo (R86, R89). Manual dispatch only,
+# from `main`, and every run waits for the owner's approval: each job runs in
+# the GitHub environment `hosted-demo`, which must carry a required-reviewers
+# rule and allow deployments from `main` only. Those are repository settings,
+# so the first step of every job reads the environment back through the
+# GitHub API with the job's own token and fails the run unless both are in
+# force (R89) — before anything is checked out, built or assumed. The
+# program that does it is `R89_GATE_PROGRAM` below, written once and run as
+# the first step of each job.
+#
+# One job per action, selected by the `action` input. Every job runs in the
+# environment, with the same three permissions and in one shared concurrency
+# group, so no two runs of this workflow ever change the demo at once. No
+# step in any job is conditional: in the `deploy` job the live smoke check
+# runs after every apply and a failing check fails the run (it leaves the new
+# version live; docs/HOSTED.md says what to do then).
+#
+# AWS is reached only as the deploy role, assumed through GitHub's OIDC
+# provider; this file holds no stored credential of any kind. Every
+# identifier the jobs need comes from the environment's variables (`vars.`),
+# which are identifiers, not secrets, and is checked against the shape of the
+# bootstrap output it comes from before it is used. Third-party actions are
+# pinned by full commit SHA; the tag each SHA was read from is beside it.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy (build, verify, apply, smoke check), disable (the kill switch), or print-oidc-subject (the value of the bootstrap's github_oidc_subjects)"
+        type: choice
+        required: true
+        options:
+          - deploy
+          - disable
+          - print-oidc-subject
+      custom_domain_dns_pending:
+        description: "deploy only: the custom hostname's DNS does not point at the distribution yet (the first deploy, before the bootstrap's second application), so its smoke check (R87 L7) is skipped and the output says so"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+env:
+  # R89. `gate_problems` is the judgement: a pure function of the status and
+  # body of GitHub's "Get an environment" response, true to the letter of the
+  # rule — a required-reviewers rule naming at least one reviewer, and a
+  # deployment-branch policy that is not "all branches". An empty list means
+  # the gate is in force; anything else, an unreadable answer included, fails
+  # the run. Run with `python3 -I -c "$R89_GATE_PROGRAM"`; imported under any
+  # other `__name__` it only defines its functions, which is how it is tested.
+  R89_GATE_PROGRAM: |
+    """R89: fail the run unless `hosted-demo` shows the owner's gate.
+
+    `gate_problems` is the judgement: a pure function of the HTTP status
+    and the body of GitHub's "Get an environment" response. An empty
+    list means the gate is in force; anything else, including an answer
+    that could not be read, fails the run.
+    """
+
+    import json
+    import os
+    import re
+    import sys
+    import urllib.error
+    import urllib.request
+
+    ENVIRONMENT = "hosted-demo"
+    MAIN = "refs/heads/main"
+    REPOSITORY = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+    API_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._-]+)*")
+    REVIEWER_TYPES = frozenset({"User", "Team"})
+    MAX_BODY = 1 << 20
+
+
+    def gate_problems(status: int, body: bytes) -> list[str]:
+        """Every reason the response does not show R89's gate; empty means it does."""
+        if status != 200:
+            return [f"the environment {ENVIRONMENT} could not be read (HTTP status {status})"]
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return ["the environment response is not JSON"]
+        if not isinstance(document, dict):
+            return ["the environment response is not a JSON object"]
+        problems = []
+        if document.get("name") != ENVIRONMENT:
+            problems.append(f"the response does not describe the environment {ENVIRONMENT}")
+        rules = document.get("protection_rules")
+        if not isinstance(rules, list):
+            rules = []
+        reviewer_rules = [
+            rule
+            for rule in rules
+            if isinstance(rule, dict) and rule.get("type") == "required_reviewers"
+        ]
+        if not reviewer_rules:
+            problems.append("the environment has no required-reviewers protection rule")
+        elif not any(reviewer_count(rule) >= 1 for rule in reviewer_rules):
+            problems.append("the required-reviewers rule names no reviewer")
+        policy = document.get("deployment_branch_policy")
+        if not isinstance(policy, dict):
+            problems.append("the environment allows deployments from all branches")
+        elif not (
+            policy.get("protected_branches") is True
+            or policy.get("custom_branch_policies") is True
+        ):
+            problems.append("the environment's deployment branch policy restricts nothing")
+        return problems
+
+
+    def reviewer_count(rule: dict[str, object]) -> int:
+        """Reviewers a required-reviewers rule names: users or teams, each with an identity."""
+        reviewers = rule.get("reviewers")
+        if not isinstance(reviewers, list):
+            return 0
+        return sum(
+            1
+            for entry in reviewers
+            if isinstance(entry, dict)
+            and entry.get("type") in REVIEWER_TYPES
+            and isinstance(entry.get("reviewer"), dict)
+            and bool(entry["reviewer"])
+        )
+
+
+    def ref_problems(ref: str) -> list[str]:
+        """Manual dispatch from main only (R89); the environment enforces it too."""
+        return [] if ref == MAIN else [f"the run is not on {MAIN}"]
+
+
+    def fetch(api_url: str, repository: str, token: str) -> tuple[int, bytes]:
+        """GET the environment with the job's own token; (0, b"") when nothing came back."""
+        request = urllib.request.Request(
+            f"{api_url}/repos/{repository}/environments/{ENVIRONMENT}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "draftsmith-deploy-gate",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return int(response.status), response.read(MAX_BODY + 1)
+        except urllib.error.HTTPError as error:
+            return int(error.code), b""
+        except Exception:
+            return 0, b""
+
+
+    def main() -> int:
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        api_url = os.environ.get("GITHUB_API_URL", "")
+        token = os.environ.get("GH_TOKEN", "")
+        problems = ref_problems(os.environ.get("GITHUB_REF", ""))
+        if REPOSITORY.fullmatch(repository) is None:
+            problems.append("GITHUB_REPOSITORY is not owner/name")
+        if API_URL.fullmatch(api_url) is None:
+            problems.append("GITHUB_API_URL is not an https URL")
+        if not token:
+            problems.append("the job's token is not available to the gate")
+        if not problems:
+            status, body = fetch(api_url, repository, token)
+            if len(body) > MAX_BODY:
+                status, body = 0, b""
+            problems += gate_problems(status, body)
+        for problem in problems:
+            print(f"R89 gate: FAIL: {problem}")
+        if problems:
+            print("R89 gate: refusing to run; see docs/HOSTED.md, 'The hosted-demo environment'")
+            return 1
+        print(f"R89 gate: ok: {ENVIRONMENT} requires a reviewer and restricts deployment branches")
+        return 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+  # The environment's variables, checked before use against the shape of the
+  # bootstrap output (or demo-root input) each one carries. Values are never
+  # printed — only the names of those that are missing or malformed.
+  DEMO_VARIABLES_CHECK: |
+    fail=0
+    check() {  # name, pattern, required|optional
+      local value="${!1:-}"
+      if [ -z "$value" ]; then
+        if [ "$3" = required ]; then echo "variable $1 is not set"; fail=1; fi
+        return 0
+      fi
+      if ! [[ "$value" =~ $2 ]]; then echo "variable $1 does not have the expected shape"; fail=1; fi
+    }
+    check DEMO_AWS_REGION '^[a-z]{2}(-[a-z]+)+-[0-9]$' required
+    check DEMO_DEPLOY_ROLE_ARN '^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$' required
+    check DEMO_STATE_BUCKET '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$' required
+    check DEMO_EXECUTION_ROLE_ARN '^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$' required
+    check DEMO_ORIGIN_ACCESS_CONTROL_ID '^[A-Z0-9]{1,64}$' required
+    check DEMO_CUSTOM_DOMAIN '^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z0-9-]+$' optional
+    check DEMO_ACM_CERTIFICATE_ARN '^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[A-Za-z0-9-]+$' optional
+    if [ -n "${DEMO_CUSTOM_DOMAIN:-}" ] && [ -z "${DEMO_ACM_CERTIFICATE_ARN:-}" ]; then
+      echo "DEMO_CUSTOM_DOMAIN is set without DEMO_ACM_CERTIFICATE_ARN"; fail=1
+    fi
+    if [ -z "${DEMO_CUSTOM_DOMAIN:-}" ] && [ -n "${DEMO_ACM_CERTIFICATE_ARN:-}" ]; then
+      echo "DEMO_ACM_CERTIFICATE_ARN is set without DEMO_CUSTOM_DOMAIN"; fail=1
+    fi
+    case "${CUSTOM_DOMAIN_DNS_PENDING:-}" in
+      true|false) ;;
+      *) echo "custom_domain_dns_pending is neither true nor false"; fail=1 ;;
+    esac
+    if [ "$fail" -ne 0 ]; then exit 1; fi
+    echo "the environment's variables are present and well formed"
+
+jobs:
+  # --- action=deploy (R86 f): gate, build, verify, assume, apply, invalidate, smoke ------------
+  deploy:
+    if: inputs.action == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: hosted-demo
+    concurrency:
+      group: draftsmith-hosted-demo
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    env:
+      DEMO_AWS_REGION: ${{ vars.DEMO_AWS_REGION }}
+      DEMO_DEPLOY_ROLE_ARN: ${{ vars.DEMO_DEPLOY_ROLE_ARN }}
+      DEMO_STATE_BUCKET: ${{ vars.DEMO_STATE_BUCKET }}
+      DEMO_EXECUTION_ROLE_ARN: ${{ vars.DEMO_EXECUTION_ROLE_ARN }}
+      DEMO_ORIGIN_ACCESS_CONTROL_ID: ${{ vars.DEMO_ORIGIN_ACCESS_CONTROL_ID }}
+      DEMO_CUSTOM_DOMAIN: ${{ vars.DEMO_CUSTOM_DOMAIN }}
+      DEMO_ACM_CERTIFICATE_ARN: ${{ vars.DEMO_ACM_CERTIFICATE_ARN }}
+      CUSTOM_DOMAIN_DNS_PENDING: ${{ inputs.custom_domain_dns_pending }}
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - name: R89 gate — hosted-demo requires a reviewer and restricts deployment branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -c "$R89_GATE_PROGRAM"
+
+      - name: The environment's variables are present and well formed
+        run: bash -euo pipefail -c "$DEMO_VARIABLES_CHECK"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the archive from the lock (R71)
+        run: python hosting/build_package.py
+
+      - name: Verify the archive the build wrote, V0-V7 (R72)
+        run: python hosting/verify_package.py dist/draftsmith-lambda.zip
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+
+      - name: Assume the deploy role through OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.DEMO_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.DEMO_AWS_REGION }}
+          audience: sts.amazonaws.com
+          role-session-name: draftsmith-demo-deploy-${{ github.run_id }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      - name: terraform init — state under demo/ in the bootstrap's bucket, committed provider lock only
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/demo init -input=false -no-color -lockfile=readonly \
+            -backend-config="bucket=${DEMO_STATE_BUCKET}" \
+            -backend-config="key=demo/terraform.tfstate" \
+            -backend-config="workspace_key_prefix=demo/workspaces" \
+            -backend-config="region=${DEMO_AWS_REGION}" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="encrypt=true"
+
+      - name: terraform plan and apply, demo enabled, with the verified archive
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/demo plan -input=false -no-color -lock-timeout=5m -out=demo.tfplan \
+            -var "aws_region=${DEMO_AWS_REGION}" \
+            -var "package_path=${GITHUB_WORKSPACE}/dist/draftsmith-lambda.zip" \
+            -var "execution_role_arn=${DEMO_EXECUTION_ROLE_ARN}" \
+            -var "origin_access_control_id=${DEMO_ORIGIN_ACCESS_CONTROL_ID}" \
+            -var "custom_domain=${DEMO_CUSTOM_DOMAIN:-}" \
+            -var "acm_certificate_arn=${DEMO_ACM_CERTIFICATE_ARN:-}" \
+            -var "demo_enabled=true"
+          terraform -chdir=infra/demo apply -input=false -no-color -lock-timeout=5m demo.tfplan
+
+      - name: Record the outputs and the applied variables for the smoke check
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/smoke-evidence"
+          mkdir -p "$evidence"
+          terraform -chdir=infra/demo output -no-color -json > "$evidence/outputs.json"
+          terraform -chdir=infra/demo show -no-color -json demo.tfplan > "${RUNNER_TEMP}/plan.json"
+          jq '.variables' "${RUNNER_TEMP}/plan.json" > "$evidence/variables.json"
+          rm -f "${RUNNER_TEMP}/plan.json" infra/demo/demo.tfplan
+
+      - name: Invalidate /static/* on the distribution and wait for it
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/smoke-evidence"
+          distribution_id=$(jq -r '.distribution_id.value' "$evidence/outputs.json")
+          if ! [[ "$distribution_id" =~ ^[A-Z0-9]{1,64}$ ]]; then
+            echo "the distribution_id output is not a distribution id"; exit 1
+          fi
+          invalidation_id=$(aws cloudfront create-invalidation --distribution-id "$distribution_id" \
+            --paths '/static/*' --query 'Invalidation.Id' --output text)
+          if ! [[ "$invalidation_id" =~ ^[A-Z0-9]{1,64}$ ]]; then
+            echo "CloudFront did not return an invalidation id"; exit 1
+          fi
+          aws cloudfront wait invalidation-completed --distribution-id "$distribution_id" --id "$invalidation_id"
+          echo "invalidated /static/*"
+
+      - name: Fetch the deployed configuration, read-only, for the smoke check (L3-L5)
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/smoke-evidence"
+          function_name=$(jq -r '.function_name.value' "$evidence/outputs.json")
+          table_name=$(jq -r '.table_name.value' "$evidence/outputs.json")
+          log_group_name=$(jq -r '.log_group_name.value' "$evidence/outputs.json")
+          [[ "$function_name" =~ ^[a-z][a-z0-9-]{2,30}$ ]] || { echo "unexpected function_name output"; exit 1; }
+          [[ "$table_name" == "${function_name}-sessions" ]] || { echo "unexpected table_name output"; exit 1; }
+          [[ "$log_group_name" == "/aws/lambda/${function_name}" ]] || { echo "unexpected log_group_name output"; exit 1; }
+          aws lambda get-function-url-config --function-name "$function_name" --output json > "$evidence/function-url-config.json"
+          aws lambda get-policy --function-name "$function_name" --output json > "$evidence/function-policy.json"
+          aws lambda get-function-configuration --function-name "$function_name" --output json > "$evidence/function-configuration.json"
+          aws lambda get-function-concurrency --function-name "$function_name" --output json > "$evidence/function-concurrency.json"
+          aws dynamodb describe-table --table-name "$table_name" --output json > "$evidence/table.json"
+          aws dynamodb describe-time-to-live --table-name "$table_name" --output json > "$evidence/table-ttl.json"
+          aws logs describe-log-groups --log-group-name-prefix "$log_group_name" --output json > "$evidence/log-groups.json"
+          ls "$evidence"
+
+      - name: Live smoke check, L1-L7 (R87)
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/smoke-evidence"
+          domain=$(jq -r '.distribution_domain_name.value' "$evidence/outputs.json")
+          function_url=$(jq -r '.function_url.value' "$evidence/outputs.json")
+          arguments=(--evidence-dir "$evidence" --distribution-url "https://${domain}" --function-url "$function_url")
+          if [ -n "${DEMO_CUSTOM_DOMAIN:-}" ]; then
+            if [ "$CUSTOM_DOMAIN_DNS_PENDING" = true ]; then
+              arguments+=(--custom-domain-dns-pending)
+            else
+              arguments+=(--custom-domain-url "https://${DEMO_CUSTOM_DOMAIN}")
+            fi
+          fi
+          python hosting/smoke.py "${arguments[@]}"
+
+  # --- action=disable (R86 g, R79): gate, then apply with demo_enabled=false --------------------
+  #
+  # The demo root reads the archive's hash at plan time, so this job builds
+  # and verifies it exactly as `deploy` does; the build is deterministic, so a
+  # disable from the commit that was deployed changes no code.
+  disable:
+    if: inputs.action == 'disable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: hosted-demo
+    concurrency:
+      group: draftsmith-hosted-demo
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    env:
+      DEMO_AWS_REGION: ${{ vars.DEMO_AWS_REGION }}
+      DEMO_DEPLOY_ROLE_ARN: ${{ vars.DEMO_DEPLOY_ROLE_ARN }}
+      DEMO_STATE_BUCKET: ${{ vars.DEMO_STATE_BUCKET }}
+      DEMO_EXECUTION_ROLE_ARN: ${{ vars.DEMO_EXECUTION_ROLE_ARN }}
+      DEMO_ORIGIN_ACCESS_CONTROL_ID: ${{ vars.DEMO_ORIGIN_ACCESS_CONTROL_ID }}
+      DEMO_CUSTOM_DOMAIN: ${{ vars.DEMO_CUSTOM_DOMAIN }}
+      DEMO_ACM_CERTIFICATE_ARN: ${{ vars.DEMO_ACM_CERTIFICATE_ARN }}
+      CUSTOM_DOMAIN_DNS_PENDING: "false"
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - name: R89 gate — hosted-demo requires a reviewer and restricts deployment branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -c "$R89_GATE_PROGRAM"
+
+      - name: The environment's variables are present and well formed
+        run: bash -euo pipefail -c "$DEMO_VARIABLES_CHECK"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the archive from the lock (R71)
+        run: python hosting/build_package.py
+
+      - name: Verify the archive the build wrote, V0-V7 (R72)
+        run: python hosting/verify_package.py dist/draftsmith-lambda.zip
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+
+      - name: Assume the deploy role through OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.DEMO_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.DEMO_AWS_REGION }}
+          audience: sts.amazonaws.com
+          role-session-name: draftsmith-demo-disable-${{ github.run_id }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      - name: terraform init — state under demo/ in the bootstrap's bucket, committed provider lock only
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/demo init -input=false -no-color -lockfile=readonly \
+            -backend-config="bucket=${DEMO_STATE_BUCKET}" \
+            -backend-config="key=demo/terraform.tfstate" \
+            -backend-config="workspace_key_prefix=demo/workspaces" \
+            -backend-config="region=${DEMO_AWS_REGION}" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="encrypt=true"
+
+      - name: terraform plan and apply with demo_enabled=false (the kill switch, R79)
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/demo plan -input=false -no-color -lock-timeout=5m -out=demo.tfplan \
+            -var "aws_region=${DEMO_AWS_REGION}" \
+            -var "package_path=${GITHUB_WORKSPACE}/dist/draftsmith-lambda.zip" \
+            -var "execution_role_arn=${DEMO_EXECUTION_ROLE_ARN}" \
+            -var "origin_access_control_id=${DEMO_ORIGIN_ACCESS_CONTROL_ID}" \
+            -var "custom_domain=${DEMO_CUSTOM_DOMAIN:-}" \
+            -var "acm_certificate_arn=${DEMO_ACM_CERTIFICATE_ARN:-}" \
+            -var "demo_enabled=false"
+          terraform -chdir=infra/demo apply -input=false -no-color -lock-timeout=5m demo.tfplan
+          rm -f infra/demo/demo.tfplan
+
+  # --- action=print-oidc-subject (R86 h): gate, then print the sub claim only -------------------
+  #
+  # Runs in hosted-demo like the other two, so the subject it prints is the
+  # one the deploy role's trust policy must match (R82). It requests a token
+  # for the audience sts.amazonaws.com, prints the decoded `sub` claim and
+  # nothing else, assumes no role and never prints the token.
+  print-oidc-subject:
+    if: inputs.action == 'print-oidc-subject'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: hosted-demo
+    concurrency:
+      group: draftsmith-hosted-demo
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - name: R89 gate — hosted-demo requires a reviewer and restricts deployment branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -c "$R89_GATE_PROGRAM"
+
+      - name: Print this job's OIDC subject (the sub claim only)
+        run: |
+          python3 -I - <<'PRINT_SUBJECT'
+          import base64
+          import json
+          import os
+          import sys
+          import urllib.parse
+          import urllib.request
+
+          AUDIENCE = "sts.amazonaws.com"
+
+
+          def fail(reason: str) -> int:
+              print(f"print-oidc-subject: FAIL: {reason}")
+              return 1
+
+
+          def main() -> int:
+              url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+              bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+              if not url.startswith("https://") or not bearer:
+                  return fail("no OIDC token can be requested (the job needs id-token: write)")
+              separator = "&" if "?" in url else "?"
+              request = urllib.request.Request(
+                  url + separator + urllib.parse.urlencode({"audience": AUDIENCE}),
+                  headers={"Authorization": f"Bearer {bearer}", "User-Agent": "draftsmith-oidc-subject"},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      token = json.loads(response.read(1 << 16).decode("utf-8"))["value"]
+                  payload = token.split(".")[1]
+                  claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+                  subject = claims["sub"]
+              except Exception:
+                  return fail("the OIDC token could not be obtained or decoded")
+              if not isinstance(subject, str) or not subject.isprintable() or not subject:
+                  return fail("the token's sub claim is not a printable string")
+              print(f"OIDC subject (github_oidc_subjects): {subject}")
+              return 0
+
+
+          sys.exit(main())
+          PRINT_SUBJECT
