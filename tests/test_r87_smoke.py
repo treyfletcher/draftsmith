@@ -23,7 +23,7 @@ import re
 import sys
 import threading
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType
@@ -551,13 +551,6 @@ class TestL3OriginLock:
         problems = judge_l3(smoke, **changes)
         assert any(reason in problem for problem in problems), problems
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-17: L3 collects aws:SourceArn under any condition operator, so a "
-        "statement conditioned ArnNotLike/ArnNotEquals/StringNotEquals on this distribution's "
-        "ARN - which admits every distribution but this one - or ArnLikeIfExists (which admits "
-        "a request with no source ARN) is judged 'conditioned on this distribution's ARN'",
-    )
     @pytest.mark.parametrize(
         "operator",
         [
@@ -571,6 +564,9 @@ class TestL3OriginLock:
     def test_bug17_l3_refuses_a_negated_source_arn_condition(
         self, smoke: ModuleType, operator: str
     ) -> None:
+        """BUG-17 (fixed in ``fc11019``): a negated or ``IfExists`` operator on
+        ``aws:SourceArn`` admits other callers, so it is not "a source-ARN
+        condition equal to this distribution's ARN"."""
         negated = policy_statement(
             "lambda:InvokeFunction", Condition={operator: {"AWS:SourceArn": DISTRIBUTION_ARN}}
         )
@@ -998,16 +994,12 @@ class TestNothingSecretIsPrintedR87:
         text = output_of(smoke, outcomes, preamble) + f"\nFAIL x: {session_id}"
         assert [s for s in secrets_in(deployment.client, smoke) if s in text] == [session_id]
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG-16: problem lines quote header values and stage names from the deployment "
-        "verbatim, so a deployment whose Cache-Control, X-Cache or stage carries the session "
-        "id prints the id (R87: 'prints no session id')",
-    )
     @pytest.mark.parametrize("header", ["cache-control", "x-cache"])
     def test_bug16_an_id_echoed_by_the_deployment_is_not_printed(
         self, smoke: ModuleType, header: str
     ) -> None:
+        """BUG-16 (fixed in ``28c8bd1``): a deployment that echoes the session
+        id in a header must not get it into the (public) output."""
         deployment = Deployment(smoke)
         edge = deployment.transport_for("https://d111111abcdef8.cloudfront.net")
         inner = edge.origin
@@ -1268,3 +1260,194 @@ def names_read(script: str, workflow: str) -> dict[str, set[str]]:
         | set(re.findall(r"jq -r '\.([a-z_]+)\.value'", workflow)),
         "plan_vars": set(re.findall(r'-var "([a-z_]+)=', workflow)),
     }
+
+
+# --- BUG-16's fix: only a closed set of deployment values is ever printed ----------------------
+#
+# 28c8bd1 prints a value received from the deployment only when it is in a
+# closed set the script defines (stage names, CloudFront's X-Cache forms, the
+# app's two Cache-Control values, AWS_IAM/NONE) or a whole number; anything
+# else prints as fixed text. Each field the problem lines can show is given an
+# out-of-set value carrying a marker, which must never reach the output; and
+# an in-set value, which must (so the field is shown at all, and the absence
+# above is not vacuous).
+
+MARK = "0f3c9a5e-71d2-4b8e-9c44-5d1e2a7b6c3f"
+
+
+def stage_answer(stage: str) -> bytes:
+    return json.dumps({"stage": stage, "session_id": MARK}).encode()
+
+
+def walk_lines(smoke: ModuleType, record: Any) -> list[str]:
+    return smoke.judge_walkthrough(record) + smoke.judge_never_cached(record)
+
+
+def field_stage_after_answer(smoke: ModuleType, value: str) -> list[str]:
+    record = replace_step(
+        good_walk(smoke), "POST .../messages (answer 3)", body=stage_answer(value)
+    )
+    return walk_lines(smoke, record)
+
+
+def field_stage_read(smoke: ModuleType, value: str) -> list[str]:
+    record = good_walk(smoke)
+    after, expected, _ = record.stage_reads[2]
+    record.stage_reads[2] = (after, expected, value)
+    return walk_lines(smoke, record)
+
+
+def field_cache_control(smoke: ModuleType, value: str) -> list[str]:
+    return walk_lines(smoke, good_walk(smoke, header_override={"cache-control": [value]}))
+
+
+def field_x_cache(smoke: ModuleType, value: str) -> list[str]:
+    record = good_walk(smoke)
+    response = record.response("POST /api/sessions")
+    headers = {**response.headers, "x-cache": [value]}
+    return walk_lines(smoke, replace_step(record, "POST /api/sessions", headers=headers))
+
+
+def field_auth_type(smoke: ModuleType, value: str) -> list[str]:
+    return judge_l3(smoke, url_config={"AuthType": value})
+
+
+def field_reserved_concurrency(smoke: ModuleType, value: Any) -> list[str]:
+    return judge_l5(smoke, **{"function-concurrency.json": {"ReservedConcurrentExecutions": value}})
+
+
+def field_read_maximum(smoke: ModuleType, value: Any) -> list[str]:
+    table = {
+        "Table": {"OnDemandThroughput": {"MaxReadRequestUnits": value, "MaxWriteRequestUnits": 25}}
+    }
+    return judge_l5(smoke, **{"table.json": table})
+
+
+def field_retention(smoke: ModuleType, value: Any) -> list[str]:
+    groups = {"logGroups": [{"logGroupName": LOG_GROUP, "retentionInDays": value}]}
+    return judge_l5(smoke, **{"log-groups.json": groups})
+
+
+def field_configured_concurrency(smoke: ModuleType, value: Any) -> list[str]:
+    return judge_l5(smoke, **{"variables.json": variables_with(reserved_concurrency=value)})
+
+
+def field_transport_error(smoke: ModuleType, value: str) -> list[str]:
+    def broken(*_: Any) -> Any:
+        raise smoke.TransportError(value)
+
+    return walk_lines(smoke, smoke.walk(broken))
+
+
+def field_configured_hostname(smoke: ModuleType, value: str) -> list[str]:
+    documents = evidence(**{"variables.json": variables_with(custom_domain=value)})
+    preamble, outcomes = Deployment(smoke).run(documents, dns_pending=True)
+    _, unchecked = Deployment(smoke).run(documents)
+    return [*preamble, *(o.line() for o in outcomes), *(o.line() for o in unchecked)]
+
+
+#: field -> (its printer, an out-of-set value carrying MARK, an in-set value, the in-set text)
+FIELDS: dict[str, tuple[Callable[[ModuleType, Any], list[str]], Any, Any, str]] = {
+    "stage after a step": (
+        field_stage_after_answer,
+        f"INTERVIEW {MARK}",
+        "CANDIDATES",
+        "CANDIDATES",
+    ),
+    "stage read back": (field_stage_read, MARK, "DESIGN", "DESIGN"),
+    "Cache-Control": (
+        field_cache_control,
+        f"private, max-age=0, {MARK}",
+        hosted.STATIC_CACHE_CONTROL,
+        hosted.STATIC_CACHE_CONTROL,
+    ),
+    "X-Cache": (
+        field_x_cache,
+        f"Hit from cloudfront {MARK}",
+        "RefreshHit from cloudfront",
+        "RefreshHit",
+    ),
+    "AuthType": (field_auth_type, MARK, "NONE", "'NONE'"),
+    "reserved concurrency": (field_reserved_concurrency, MARK, 11, "11"),
+    "a table maximum": (field_read_maximum, MARK, 51, "51"),
+    "log retention": (field_retention, MARK, 30, "30"),
+    "a configured value": (field_configured_concurrency, MARK, 6, "configured 6"),
+    "transport error": (field_transport_error, f"URLError {MARK}", "URLError", "(URLError)"),
+    "configured hostname": (
+        field_configured_hostname,
+        f"{MARK}.example.com/x",
+        "draftsmith.example.com",
+        "draftsmith.example.com",
+    ),
+}
+
+
+class TestOnlyTheClosedSetIsPrintedBUG16:
+    @pytest.mark.parametrize("field", list(FIELDS))
+    def test_bug16_an_out_of_set_value_never_appears(self, smoke: ModuleType, field: str) -> None:
+        printer, outside, _, _ = FIELDS[field]
+        lines = printer(smoke, outside)
+        assert lines, "the premise: the value makes the check fail, so a line is printed"
+        text = "\n".join(lines)
+        assert MARK not in text
+        assert str(outside) not in text
+
+    @pytest.mark.parametrize("field", list(FIELDS))
+    def test_bug16_control_an_in_set_value_is_shown(self, smoke: ModuleType, field: str) -> None:
+        printer, _, inside, shown = FIELDS[field]
+        assert shown in "\n".join(printer(smoke, inside))
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            f"terraform/{MARK}.tf",
+            "../../etc/passwd",
+        ],
+    )
+    def test_bug16_zip_member_names_are_not_listed(self, smoke: ModuleType, value: str) -> None:
+        body = zip_of([*ZIP_ENTRY_ORDER, value])
+        text = "\n".join(smoke.judge_terraform_zip(body))
+        assert text and value not in text
+
+    def test_bug16_policy_actions_and_environment_keys_are_not_listed(
+        self, smoke: ModuleType
+    ) -> None:
+        action = policy_statement(f"lambda:{MARK}")
+        configuration = {
+            **evidence()["function-configuration.json"],
+            "Environment": {"Variables": {"DRAFTSMITH_SESSIONS_TABLE": "t", MARK: "x"}},
+        }
+        lines = judge_l3(smoke, policy=policy_answer(URL, action)) + smoke.judge_provider_lock(
+            configuration, EXECUTION_ROLE_ARN
+        )
+        assert lines and MARK not in "\n".join(lines)
+
+    def test_bug16_the_whole_output_of_a_hostile_deployment(self, smoke: ModuleType) -> None:
+        """Every header and stage the walk can see carries the session id."""
+        deployment = Deployment(smoke)
+        edge = deployment.transport_for("https://d111111abcdef8.cloudfront.net")
+        inner = edge.origin
+
+        def hostile(method: str, path: str, body: bytes | None, headers: Any) -> Any:
+            answer = inner(method, path, body, headers)
+            if not path.startswith("/api/sessions/"):
+                return answer
+            session = path.split("/")[3]
+            found = {name: [f"{v} {session}" for v in vs] for name, vs in answer.headers.items()}
+            try:
+                document = json.loads(answer.body)
+            except ValueError:
+                document = None
+            if isinstance(document, dict) and "stage" in document:
+                document["stage"] = f"{document['stage']}-{session}"
+                return smoke.Response(answer.status, found, json.dumps(document).encode())
+            return smoke.Response(answer.status, found, answer.body)
+
+        edge.origin = hostile
+        edge.no_x_cache = True
+        preamble, outcomes = deployment.run()
+        text = output_of(smoke, outcomes, preamble)
+        assert "FAIL" in text
+        (session_id,) = deployment.client.items
+        assert session_id not in text
+        assert "an unexpected value" in text
