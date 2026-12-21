@@ -12,8 +12,9 @@ merge.
 
 New: `.github/workflows/deploy.yml`, `hosting/smoke.py`, `docs/HOSTED.md`.
 Changed: `README.md` (one new section; two sentences made true for hosted
-mode) and `pyproject.toml` (`[tool.mypy] files` is now
-`["draftsmith", "hosting"]`). `ci.yml`, the `package` job, `draftsmith/`,
+mode), `pyproject.toml` (`[tool.mypy] files` is now
+`["draftsmith", "hosting"]`) and `docs/CASE-STUDY.md` ("By the numbers"
+re-measured, S58). `ci.yml`, the `package` job, `draftsmith/`,
 `infra/` and every test file are unchanged by the coder. Nothing here deployed
 anything or called AWS or the GitHub API.
 
@@ -30,6 +31,51 @@ checked while it was blocked. The runbook follows the same day's rulings
 `aws ce list-cost-allocation-tags …` (S52). The deploy role can reserve the
 account's shared Lambda concurrency, and cannot make the Function URL public
 (S54). Before pinning, it can tag a distribution only while creating it (S53).
+
+**After the test report (all of it on 2026-12-21).**
+
+- **BUG-16 fixed** (`28c8bd1`). The smoke output no longer quotes a value the
+  deployment chose. A value received from the deployment is shown only if it
+  is a whole number or belongs to a closed set the script defines (stage
+  names, CloudFront's `X-Cache` forms, the app's two `Cache-Control` values,
+  `AWS_IAM`/`NONE`); anything else prints as "an unexpected value". So an
+  echoed session id cannot reach the public log.
+- **BUG-17 fixed** (`fc11019`). L3 counts a source ARN only under `ArnLike`,
+  `ArnEquals` or `StringEquals`. Any other operator naming `aws:SourceArn`
+  (negated, `IfExists`, set forms) is an L3 problem, even beside a correct
+  `ArnLike`.
+- The tester turned both bugs' strict expected-failures into plain tests
+  (`8262738`, `59084cf`). No marker names an open bug.
+- **S57** (`737d2a0`): the gate follows no redirect. Its `fetch` installs an
+  opener whose redirect handler declines, so a 3xx surfaces as its status and
+  fails the gate, and the bearer token is sent once.
+- **S56** (`f6db82c`): `docs/HOSTED.md` step 6 says what to do if the first
+  distribution create is refused. Either the owner tags or creates the
+  distribution once with admin credentials, or the PM rules from the actual
+  error. The deploy role is never widened.
+- **S59**: every Terraform version the runbook quotes names the job that pins
+  it. The `infra` job pins 1.12.2, and so do `deploy` and `disable`; v1's
+  `terraform` job pins 1.9.8 for the skeletons. My patch was applied by the
+  tester with the matching test (`8a0659b`).
+- **S58** (`9867c15`, the increment's last code commit): the case study's
+  unchecked figures were re-measured at that commit, and its message says
+  how each was measured:
+  - ~9,300 lines of Python;
+  - ~1,800 lines of prompts, data and page files;
+  - ~1,200 lines of Terraform;
+  - ~740 lines of workflow;
+  - ~42,200 lines of tests;
+  - about three minutes for the offline suite on 3.13, replacing "under 30
+    seconds", which was no longer true;
+  - 203 commits, 8 increments, 10 merged PRs.
+
+**Final counts (at `9867c15`).**
+
+- **Offline `tests/`:** 5,715 passed, 6 skipped, 4 deselected on Python 3.13
+  with the AWS variables unset. That is 5,725 collected, the figure the case
+  study states. Both runs before the S58 commit gave the same totals.
+- **`tests_browser/`:** 74 passed.
+- **ruff and strict mypy:** clean, now over all of `hosting/` (41 files).
 
 **Nothing ran against AWS or GitHub.** The workflow has never executed, and
 Terraform is not installed in the build sandbox. The gate, print-subject and
@@ -52,9 +98,9 @@ app over the DynamoDB double, and against stub transports.
 | R86, last sentence | `ci.yml` | Unchanged: no credential, no OIDC permission. |
 | R87 | `hosting/smoke.py` | Standard library only. `walk(transport)` drives one session through any `(method, path, body, headers) -> Response` callable and sends `x-amz-content-sha256` with the SHA-256 of the exact body on every POST (A14). The pure judgements are `judge_walkthrough` (L1); `judge_never_cached` with its five-try static-hit control (L2); `judge_origin_lock` (L3); `judge_provider_lock` (L4); `judge_ceilings`, which compares against the applied plan's variables (L5); `judge_fonts` and `judge_headers` (L6); and `judge_custom_domain` (L7's premise). `run()` composes them. Missing evidence fails the check that needs it. Each check prints one line, never a session id, transcript text or body, and the script exits 1 naming every failed check. With `--custom-domain-dns-pending` the first line says the hostname was not checked. The workflow passes `--evidence-dir`, `--distribution-url`, `--function-url`, and either `--custom-domain-url` or `--custom-domain-dns-pending`. Under `mypy --strict` through `[tool.mypy] files`. |
 | R88 | `docs/HOSTED.md`; `README.md` "Hosted demo" | Every item R88 and AC33 list. The checks I ran: every variable of both roots, and all seven environment variables, appear in backticks. The ceiling figures were recomputed from the Terraform defaults (13,392,000 s; 6,696,000 GB-s; 133,920,000 invocations; 66,960,000 WRU; 133,920,000 RRU; 2.16 GB per day). Both stop commands are present. The unbounded CloudFront row is in the table. 5 USD appears only as "a suggestion". README: the pinned sentence "only environment variables draftsmith reads" is kept and scoped to provider selection inside the package, and the entry module's extra variable is named. The "no persistence layer" clause is gone, because a DynamoDB store now exists. |
-| R89 | `deploy.yml` top-level `env: R89_GATE_PROGRAM`, run as step 0 of every job with `python3 -I -c "$R89_GATE_PROGRAM"` | **Judgement**: `gate_problems(status: int, body: bytes) -> list[str]`, pure, where an empty list means pass. It fails unless: HTTP 200; a JSON object whose `name` is `hosted-demo`; at least one `protection_rules[]` entry of `type == "required_reviewers"` whose `reviewers` holds at least one `{type: User or Team, reviewer: non-empty object}`; and `deployment_branch_policy` is an object with `protected_branches is True` or `custom_branch_policies is True` (`null` means all branches). Not JSON, not an object, any other status, and "no answer" (status 0) all fail. `main()` also refuses a `GITHUB_REF` other than `refs/heads/main` (A-o4), a malformed `GITHUB_REPOSITORY` or `GITHUB_API_URL`, a missing token, and a body over 1 MiB. Runs on the runner's `python3` before checkout, so nothing is built or assumed first. |
+| R89 | `deploy.yml` top-level `env: R89_GATE_PROGRAM`, run as step 0 of every job with `python3 -I -c "$R89_GATE_PROGRAM"` | **Judgement**: `gate_problems(status: int, body: bytes) -> list[str]`, pure, where an empty list means pass. It fails unless: HTTP 200; a JSON object whose `name` is `hosted-demo`; at least one `protection_rules[]` entry of `type == "required_reviewers"` whose `reviewers` holds at least one `{type: User or Team, reviewer: non-empty object}`; and `deployment_branch_policy` is an object with `protected_branches is True` or `custom_branch_policies is True` (`null` means all branches). Not JSON, not an object, any other status, and "no answer" (status 0) all fail. `main()` also refuses a `GITHUB_REF` other than `refs/heads/main` (A-o4), a malformed `GITHUB_REPOSITORY` or `GITHUB_API_URL`, a missing token, and a body over 1 MiB. `fetch` follows no redirect (S57): a 3xx is a failure and the token is sent once. Runs on the runner's `python3` before checkout, so nothing is built or assumed first. |
 
-Tasks: T25 `5a299bf`; T26 `4823df2`; T27 `9c118a6`, then `64ed57d` for the 2026-12-21 rulings.
+Tasks: T25 `5a299bf`, with `737d2a0` (S57); T26 `4823df2`, with `28c8bd1` (BUG-16) and `fc11019` (BUG-17); T27 `9c118a6`, then `64ed57d` and `f6db82c` for the 2026-12-21 rulings; S58 `9867c15`.
 
 ## Assumptions
 
