@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -51,6 +52,19 @@ def apps() -> dict[str, TestClient]:
     }
 
 
+
+def server_files(package: Path, hosting: Path) -> list[Path]:
+    """The server's Python: the package and the entry module (R66, 2026-12-21)."""
+    return sorted([*package.rglob("*.py"), hosting / "lambda_handler.py"])
+
+
+def header_mentions(files: list[Path]) -> list[str]:
+    """Names of the files whose text mentions the signed-payload header, any case."""
+    return sorted(
+        path.name for path in files if "amz-content" in path.read_text(encoding="utf-8").lower()
+    )
+
+
 class TestTheServerNeitherRequiresNorReadsTheHeader:
     @pytest.mark.parametrize("mode", ["hosted-over-dynamo", "hosted-in-memory", "localhost"])
     @pytest.mark.parametrize("name", sorted(HEADER_VALUES))
@@ -79,19 +93,44 @@ class TestTheServerNeitherRequiresNorReadsTheHeader:
         )
 
     def test_r66_no_shipped_python_mentions_the_header(self) -> None:
-        """"Nor reads": the name appears in no module of the package or of
-        the entry directory, in code or in prose."""
-        files = sorted([*PACKAGE.rglob("*.py"), *HOSTING_DIR.rglob("*.py")])
+        """"Nor reads": the name appears in no module of the server, in code
+        or in prose. The server is the code the archive carries — the
+        ``draftsmith`` package and ``hosting/lambda_handler.py`` (R66,
+        clarified 2026-12-21); ``hosting/smoke.py`` is a client of the public
+        URL and must send the header, so it is out of scope by name."""
+        files = server_files(PACKAGE, HOSTING_DIR)
         assert len(files) >= 30
-        mentions = [
-            path.name
-            for path in files
-            if "amz-content" in path.read_text(encoding="utf-8").lower()
-        ]
-        assert mentions == []
+        assert all(path.is_file() for path in files)
+        assert header_mentions(files) == []
 
     def test_r66_the_search_above_can_find_the_header_where_it_is(self) -> None:
         assert "amz-content" in (STATIC_DIR / "app.js").read_text(encoding="utf-8").lower()
+
+    def test_r66_control_the_scan_finds_the_header_in_each_place_it_covers(
+        self, tmp_path: Path
+    ) -> None:
+        """The scan's scope and matching, on a stand-in tree: a module deep in
+        the package and the entry module are each seen, in any case."""
+        package = tmp_path / "draftsmith"
+        hosting = tmp_path / "hosting"
+        (package / "web").mkdir(parents=True)
+        hosting.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "web" / "reader.py").write_text(
+            'NAME = "X-Amz-Content-SHA256"\n', encoding="utf-8"
+        )
+        (hosting / "lambda_handler.py").write_text(
+            "# reads x-amz-content-sha256\n", encoding="utf-8"
+        )
+        (hosting / "smoke.py").write_text('H = "x-amz-content-sha256"\n', encoding="utf-8")
+        files = server_files(package, hosting)
+        assert header_mentions(files) == ["lambda_handler.py", "reader.py"]
+        assert hosting / "smoke.py" not in files
+
+    def test_r66_control_smoke_py_names_the_header_and_is_out_of_scope(self) -> None:
+        smoke = HOSTING_DIR / "smoke.py"
+        assert header_mentions([smoke]) == ["smoke.py"]
+        assert smoke not in server_files(PACKAGE, HOSTING_DIR)
 
 
 class TestTheScriptNamesWhatR66Names:
